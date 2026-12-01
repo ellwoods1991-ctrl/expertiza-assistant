@@ -554,7 +554,7 @@ async function callGroq(systemPrompt, userMsg, apiKey) {
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userMsg }
           ],
-          max_tokens: 4096,
+          max_tokens: 2048,
           temperature: 0.1
         })
       });
@@ -627,7 +627,7 @@ async function generateAnswer() {
   document.getElementById('outputArea').innerHTML = `<div class="loading-msg"><div class="spinner"></div>Анализирую замечание, ищу ссылки в нормативах...</div>`;
 
   const readyDocs = state.normDocs.filter(d => d.status === 'ready');
-  const docsCtx = readyDocs.map(d => `=== ${d.name} ===\n${d.content.substring(0,6000)}\n`).join('\n');
+  const docsCtx = readyDocs.map(d => `=== ${d.name} ===\n${d.content.substring(0,2000)}\n`).join('\n');
 
   const sys = `Ты — эксперт по проектированию мостов в РБ. Формируй профессиональные ответы на замечания государственной экспертизы.
 ПРАВИЛА: 1) Каждый тезис ОБЯЗАН содержать точную ссылку «п. X.X ТКП/ГОСТ/СНБ [название]». 2) Если загружены документы — ищи пункты в них. 3) Без документов — указывай точные номера нормативов РБ. 4) НИКОГДА без нормативной ссылки. 5) Деловой стиль. 6) В конце — список нормативов с полными реквизитами. Язык: только русский.`;
@@ -702,7 +702,7 @@ async function runExpertise() {
     setProgress(pct, `Проверяю: ${doc.name}`);
 
     const normCtx = normDocs.length
-      ? normDocs.map(n => `=== НОРМАТИВ: ${n.name} ===\n${n.content.substring(0,4000)}\n`).join('\n')
+      ? normDocs.map(n => `=== НОРМАТИВ: ${n.name} ===\n${n.content.substring(0,1500)}\n`).join('\n')
       : '';
 
     const checksDesc = {
@@ -745,7 +745,7 @@ ${normCtx ? '\nЗАГРУЖЕННЫЕ НОРМАТИВЫ:\n' + normCtx : ''}
 
 РАЗДЕЛ ПРОЕКТА: ${doc.name}
 СОДЕРЖИМОЕ:
-${doc.content.substring(0, 10000)}
+${doc.content.substring(0, 4000)}
 
 Найди ВСЕ замечания. Верни только JSON.`;
 
@@ -772,7 +772,7 @@ ${doc.content.substring(0, 10000)}
   if (readyProj.length > 1 && selectedChecks.includes('crosscheck')) {
     setProgress(95, 'Проверяю совместимость разделов...');
     try {
-      const summaries = readyProj.map(d => `Раздел "${d.name}":\n${d.content.substring(0, 2000)}`).join('\n\n---\n\n');
+      const summaries = readyProj.map(d => `Раздел "${d.name}":\n${d.content.substring(0, 800)}`).join('\n\n---\n\n');
       const sys2 = `Ты — государственный эксперт по мостам. Проверь СОВМЕСТИМОСТЬ разделов проекта между собой. Найди противоречия: несовпадение марок материалов, нагрузок, отметок, размеров между разными разделами. Верни JSON-массив замечаний того же формата.`;
       const raw2 = await callGemini(sys2, `ОБЪЕКТ: ${objName}\nШИФР: ${projNum}\n\nВСЕ РАЗДЕЛЫ:\n${summaries}\n\nНайди противоречия между разделами. Только JSON.`);
       const jsonMatch2 = raw2.match(/\[[\s\S]*\]/);
