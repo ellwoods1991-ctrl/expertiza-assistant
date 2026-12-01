@@ -702,7 +702,7 @@ async function runExpertise() {
     setProgress(pct, `Проверяю: ${doc.name}`);
 
     const normCtx = normDocs.length
-      ? normDocs.map(n => `=== НОРМАТИВ: ${n.name} ===\n${n.content.substring(0,1500)}\n`).join('\n')
+      ? normDocs.map(n => `=== НОРМАТИВ: ${n.name} ===\n${n.content.substring(0,800)}\n`).join('\n')
       : '';
 
     const checksDesc = {
@@ -745,7 +745,7 @@ ${normCtx ? '\nЗАГРУЖЕННЫЕ НОРМАТИВЫ:\n' + normCtx : ''}
 
 РАЗДЕЛ ПРОЕКТА: ${doc.name}
 СОДЕРЖИМОЕ:
-${doc.content.substring(0, 4000)}
+${doc.content.substring(0, 2000)}
 
 Найди ВСЕ замечания. Верни только JSON.`;
 
