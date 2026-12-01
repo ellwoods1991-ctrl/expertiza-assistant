@@ -538,6 +538,7 @@ const GROQ_MODELS = [
 ];
 
 async function callGroq(systemPrompt, userMsg, apiKey) {
+  let lastErr = '';
   for (const model of GROQ_MODELS) {
     let res;
     try {
@@ -558,20 +559,25 @@ async function callGroq(systemPrompt, userMsg, apiKey) {
         })
       });
     } catch(fetchErr) {
-      throw new Error('Нет соединения с Groq. Проверьте интернет. (' + fetchErr.message + ')');
+      throw new Error('Нет соединения с Groq. (' + fetchErr.message + ')');
     }
-    const data = await res.json();
+    const rawText = await res.text();
+    let data;
+    try { data = JSON.parse(rawText); } catch(e) {
+      throw new Error('Groq вернул неожиданный ответ: ' + rawText.substring(0, 200));
+    }
     if (data.error) {
       const msg = data.error.message || JSON.stringify(data.error);
+      lastErr = `[${model}] ${msg}`;
       if (res.status === 429 || msg.includes('rate_limit')) { continue; }
-      if (res.status === 404 || msg.includes('not found')) { continue; }
+      if (res.status === 404 || msg.includes('not found') || msg.includes('decommissioned')) { continue; }
       throw new Error(msg);
     }
     const text = data.choices?.[0]?.message?.content || '';
-    if (!text) continue;
+    if (!text) { lastErr = `[${model}] пустой ответ: ${rawText.substring(0,100)}`; continue; }
     return text;
   }
-  throw new Error('Ни одна модель Groq не ответила. Проверьте ключ на console.groq.com/keys');
+  throw new Error('Groq не ответил. Последняя ошибка: ' + lastErr);
 }
 
 // Алиас для совместимости с остальным кодом
