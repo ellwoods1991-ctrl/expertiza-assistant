@@ -717,28 +717,30 @@ async function runExpertise() {
 
 ЗАДАЧА: Проверь раздел проектной документации и найди ВСЕ замечания.
 
-ТИПЫ ПРОВЕРКИ (обязательно по каждому):
+ТИПЫ ПРОВЕРКИ:
 ${checksList}
 
-ФОРМАТ ОТВЕТА — строго JSON-массив замечаний:
+ФОРМАТ ОТВЕТА — строго JSON-массив. Каждое замечание:
 [
   {
     "severity": "critical|warning|info",
-    "section": "название раздела",
+    "komplekt": "марка комплекта чертежей (например: КМ, ПОС, ОПЗ, ГП, ИЛО — из содержимого раздела)",
+    "list": "номер листа или позиция где обнаружено замечание (например: Лист 3, п.2.1, Таблица 1)",
     "title": "краткое название замечания (до 80 символов)",
-    "description": "подробное описание проблемы (2-4 предложения)",
-    "normRef": "п. X.X.X ТКП/ГОСТ/СНБ [полное название норматива]",
-    "fix": "что именно исправить (1-2 предложения)"
+    "description": "подробное описание нарушения — что конкретно не так (2-3 предложения)",
+    "normRef": "п. X.X.X ТКП XX-X.XX-XXX-XXXX или ГОСТ XXXXX или СНБ X.XX.XX-XX — полное наименование норматива",
+    "fix": "конкретное требование: что добавить, изменить или исключить"
   }
 ]
 
 ПРАВИЛА:
-- severity critical = нарушение обязательных норм, угроза безопасности
-- severity warning = несоответствие нормам, требует исправления
-- severity info = рекомендация, замечание по оформлению
-- Каждое замечание ОБЯЗАНО содержать нормативную ссылку в поле normRef
-- Если нарушений нет — верни пустой массив []
-- Только JSON, никакого другого текста`;
+- severity critical = нарушение обязательных норм, угроза безопасности конструкции
+- severity warning = несоответствие нормам, требует исправления до утверждения
+- severity info = замечание по оформлению, рекомендация
+- normRef ОБЯЗАТЕЛЕН для каждого замечания — конкретный пункт норматива
+- komplekt и list заполняй исходя из содержимого документа
+- Если нарушений не обнаружено — верни []
+- Только JSON, никакого другого текста вне массива`;
 
     const userMsg = `ОБЪЕКТ: ${objName}\nШИФР: ${projNum}\nСТАДИЯ: ${stage}
 ${normCtx ? '\nЗАГРУЖЕННЫЕ НОРМАТИВЫ:\n' + normCtx : ''}
@@ -764,6 +766,8 @@ ${doc.content.substring(0, 2000)}
           // Нормализуем поля — модель может использовать разные имена
           const normalized = {
             severity: iss.severity || iss.type || iss.level || iss.критичность || 'warning',
+            komplekt: iss.komplekt || iss.комплект || iss.марка || iss.mark || iss.set || '',
+            list: iss.list || iss.лист || iss.sheet || iss.листа || iss.позиция || iss.position || '',
             section: iss.section || iss.раздел || iss.section_name || doc.name,
             title: iss.title || iss.заголовок || iss.name || iss.замечание || iss.issue || 'Замечание',
             description: iss.description || iss.описание || iss.text || iss.detail || iss.details || iss.content || iss.comment || '',
@@ -874,18 +878,32 @@ function renderAuditResults(issues, objName, projNum, stage) {
 function renderIssueItem(iss, i) {
   const sevLabel = { critical: '🔴 Критическое', warning: '🟡 Замечание', info: '🔵 Рекомендация' };
   const sevClass = { critical: 'crit', warning: 'warn', info: 'info' };
+  const sevColor = { critical: 'var(--red)', warning: 'var(--warning)', info: 'var(--accent)' };
+  const color = sevColor[iss.severity] || 'var(--accent)';
+  const komplektBadge = iss.komplekt
+    ? `<span style="background:rgba(74,158,255,0.15);border:1px solid rgba(74,158,255,0.4);color:var(--accent);font-size:11px;font-weight:700;padding:2px 8px;border-radius:4px;letter-spacing:0.5px">${escHtml(iss.komplekt)}</span>`
+    : '';
+  const listBadge = iss.list
+    ? `<span style="background:rgba(232,200,74,0.12);border:1px solid rgba(232,200,74,0.35);color:var(--gold);font-size:11px;padding:2px 8px;border-radius:4px">${escHtml(iss.list)}</span>`
+    : '';
   return `
-    <div class="issue-item" data-sev="${iss.severity}">
-      <div class="issue-header" onclick="toggleIssue(${i})">
+    <div class="issue-item" data-sev="${iss.severity}" style="border-left:3px solid ${color}">
+      <div class="issue-header" onclick="toggleIssue(${i})" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;cursor:pointer;padding:10px 12px">
         <div class="issue-sev ${sevClass[iss.severity]}">${sevLabel[iss.severity]||iss.severity}</div>
-        <div class="issue-title">${escHtml(iss.title||'Замечание')}</div>
-        <div class="issue-section">${escHtml(iss.docName||iss.section||'')}</div>
-        <span style="color:var(--text-muted);font-size:12px">▼</span>
+        ${komplektBadge}
+        ${listBadge}
+        <div class="issue-title" style="flex:1;min-width:0">${escHtml(iss.title||'Замечание')}</div>
+        <span style="color:var(--text-muted);font-size:12px;flex-shrink:0">▼</span>
       </div>
       <div class="issue-body" id="issue-body-${i}">
-        <p>${escHtml(iss.description||'')}</p>
-        ${iss.fix ? `<p style="margin-top:8px;color:var(--text-muted)"><strong>Как исправить:</strong> ${escHtml(iss.fix)}</p>` : ''}
-        ${iss.normRef ? `<div class="issue-norm">${escHtml(iss.normRef)}</div>` : ''}
+        <div style="display:flex;gap:12px;margin-bottom:10px;flex-wrap:wrap;font-size:12px;color:var(--text-muted)">
+          ${iss.komplekt ? `<span>📁 <strong style="color:var(--accent)">${escHtml(iss.komplekt)}</strong></span>` : ''}
+          ${iss.list ? `<span>📄 <strong style="color:var(--gold)">${escHtml(iss.list)}</strong></span>` : ''}
+          <span>📂 ${escHtml(iss.docName||iss.section||'')}</span>
+        </div>
+        <p style="margin-bottom:10px">${escHtml(iss.description||'')}</p>
+        ${iss.normRef ? `<div class="issue-norm" style="margin-bottom:8px">⚖️ <strong>Основание:</strong> ${escHtml(iss.normRef)}</div>` : ''}
+        ${iss.fix ? `<div style="background:rgba(61,186,110,0.08);border:1px solid rgba(61,186,110,0.2);border-radius:6px;padding:8px 12px;font-size:13px"><strong style="color:var(--success)">✏️ Требование:</strong> ${escHtml(iss.fix)}</div>` : ''}
       </div>
     </div>`;
 }
@@ -912,11 +930,14 @@ function copyAuditReport() {
     `Всего замечаний: ${issues.length}`,
     ``,
     ...issues.map((iss, i) => [
-      `${i+1}. [${iss.severity.toUpperCase()}] ${iss.title}`,
+      `${i+1}. [${(iss.severity==='critical'?'КРИТИЧЕСКОЕ':iss.severity==='warning'?'ЗАМЕЧАНИЕ':'РЕКОМЕНДАЦИЯ')}]`,
+      iss.komplekt ? `   Комплект: ${iss.komplekt}` : '',
+      iss.list ? `   Лист/Позиция: ${iss.list}` : '',
       `   Раздел: ${iss.docName || iss.section || ''}`,
-      `   ${iss.description}`,
-      iss.fix ? `   Исправление: ${iss.fix}` : '',
-      iss.normRef ? `   Норматив: ${iss.normRef}` : '',
+      `   Замечание: ${iss.title}`,
+      `   Описание: ${iss.description}`,
+      iss.normRef ? `   Основание: ${iss.normRef}` : '',
+      iss.fix ? `   Требование: ${iss.fix}` : '',
       ``
     ].filter(Boolean).join('\n'))
   ];
