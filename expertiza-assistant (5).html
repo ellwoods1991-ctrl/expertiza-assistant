@@ -1,0 +1,982 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ЭкспертОтвет — Помощник проектировщика</title>
+<style>
+  :root {
+    --bg: #0f1923;
+    --surface: #162030;
+    --surface2: #1e2d3d;
+    --border: #2a3f55;
+    --accent: #4a9eff;
+    --accent2: #1a6fd4;
+    --gold: #e8c84a;
+    --text: #d4e3f0;
+    --text-muted: #7a9ab5;
+    --success: #3dba6e;
+    --warning: #e8923a;
+    --red: #e85a4a;
+    --radius: 8px;
+    --font-body: 'Segoe UI', system-ui, sans-serif;
+    --font-mono: 'Consolas', 'Courier New', monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: var(--font-body); background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; }
+
+  header {
+    background: var(--surface); border-bottom: 2px solid var(--accent);
+    padding: 0 24px; display: flex; align-items: center; gap: 16px; height: 60px; flex-shrink: 0;
+  }
+  .logo-icon { width: 36px; height: 36px; background: linear-gradient(135deg, var(--accent), var(--accent2)); border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 18px; flex-shrink: 0; }
+  .logo-text h1 { font-size: 16px; font-weight: 700; }
+  .logo-text p { font-size: 11px; color: var(--text-muted); letter-spacing: 0.5px; text-transform: uppercase; }
+  .header-badge { margin-left: auto; background: rgba(74,158,255,0.12); border: 1px solid rgba(74,158,255,0.3); color: var(--accent); font-size: 11px; padding: 4px 10px; border-radius: 20px; }
+
+  .api-key-bar {
+    display: flex; align-items: center; gap: 10px; padding: 8px 16px;
+    background: rgba(232,200,74,0.06); border-bottom: 1px solid rgba(232,200,74,0.18);
+    font-size: 12px; color: var(--text-muted); flex-shrink: 0; flex-wrap: wrap;
+  }
+  .api-key-bar .key-label { color: var(--gold); font-weight: 600; white-space: nowrap; }
+  .api-key-bar input { width: 300px; background: var(--surface2); border: 1px solid rgba(232,200,74,0.3); border-radius: 4px; color: var(--text); font-size: 12px; padding: 5px 10px; outline: none; font-family: var(--font-mono); }
+  .api-key-bar input:focus { border-color: var(--gold); }
+  .key-status { font-size: 11px; }
+  .key-status.ok { color: var(--success); }
+  .key-status.bad { color: var(--warning); }
+  .key-status.empty { color: var(--text-muted); }
+  .key-link { color: var(--accent); font-size: 11px; margin-left: auto; white-space: nowrap; }
+  .key-link a { color: var(--accent); }
+
+  .app { display: grid; grid-template-columns: 290px 1fr; flex: 1; overflow: hidden; height: calc(100vh - 100px); }
+
+  .sidebar { background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
+  .panel-title { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--text-muted); padding: 14px 14px 10px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 6px; }
+  .panel-title span { color: var(--accent); }
+
+  .upload-zone { margin: 10px; border: 2px dashed var(--border); border-radius: var(--radius); padding: 14px 10px; text-align: center; cursor: pointer; transition: all 0.2s; }
+  .upload-zone:hover, .upload-zone.drag-over { border-color: var(--accent); background: rgba(74,158,255,0.05); }
+  .upload-zone input { display: none; }
+  .upload-icon { font-size: 22px; margin-bottom: 4px; }
+  .upload-zone p { font-size: 11px; color: var(--text-muted); line-height: 1.4; }
+  .upload-zone strong { color: var(--accent); font-size: 12px; }
+
+  .docs-list { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
+  .doc-item { display: flex; align-items: flex-start; gap: 8px; padding: 7px 8px; border-radius: 6px; border: 1px solid var(--border); margin-bottom: 4px; font-size: 12px; background: var(--surface2); transition: border-color 0.15s; }
+  .doc-item.active { border-color: var(--accent); }
+  .doc-item.project-doc { border-color: rgba(232,200,74,0.3); }
+  .doc-icon { width: 24px; height: 24px; border-radius: 4px; display: flex; align-items: center; justify-content: center; font-size: 12px; flex-shrink: 0; }
+  .doc-icon.norm { background: rgba(74,158,255,0.15); }
+  .doc-icon.proj { background: rgba(232,200,74,0.15); }
+  .doc-info { flex: 1; min-width: 0; }
+  .doc-name { color: var(--text); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .doc-meta { color: var(--text-muted); font-size: 10px; margin-top: 2px; }
+  .doc-badge { font-size: 10px; padding: 1px 5px; border-radius: 8px; margin-top: 3px; display: inline-block; }
+  .doc-badge.ready { background: rgba(61,186,110,0.15); color: var(--success); }
+  .doc-badge.loading { background: rgba(74,158,255,0.15); color: var(--accent); }
+  .doc-badge.proj-badge { background: rgba(232,200,74,0.15); color: var(--gold); }
+  .doc-remove { background: none; border: none; color: var(--text-muted); cursor: pointer; font-size: 13px; padding: 2px; opacity: 0; transition: opacity 0.15s; flex-shrink: 0; }
+  .doc-item:hover .doc-remove { opacity: 1; }
+  .doc-remove:hover { color: var(--red); }
+  .empty-docs { text-align: center; padding: 16px 12px; color: var(--text-muted); font-size: 11px; }
+
+  .sidebar-section { border-top: 1px solid var(--border); }
+
+  .main { display: flex; flex-direction: column; overflow: hidden; }
+  .tabs { display: flex; border-bottom: 1px solid var(--border); background: var(--surface); padding: 0 20px; flex-shrink: 0; gap: 2px; }
+  .tab { padding: 13px 14px 11px; font-size: 13px; color: var(--text-muted); cursor: pointer; border-bottom: 2px solid transparent; transition: all 0.15s; user-select: none; white-space: nowrap; }
+  .tab:hover { color: var(--text); }
+  .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+  .tab.tab-expert { }
+  .tab.tab-expert.active { color: var(--gold); border-bottom-color: var(--gold); }
+
+  .content { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+
+  .input-panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .input-header { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+  .badge { width: 20px; height: 20px; background: var(--accent); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: white; flex-shrink: 0; }
+  .badge-gold { background: var(--gold); color: #1a1a1a; }
+
+  textarea { width: 100%; background: transparent; border: none; outline: none; color: var(--text); font-family: var(--font-body); font-size: 14px; line-height: 1.6; padding: 12px 14px; resize: vertical; min-height: 90px; }
+  textarea::placeholder { color: var(--text-muted); }
+
+  .input-footer { padding: 8px 14px; border-top: 1px solid var(--border); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .section-field { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); }
+  .section-field input { background: var(--surface2); border: 1px solid var(--border); border-radius: 4px; color: var(--text); font-size: 12px; padding: 4px 8px; outline: none; width: 130px; }
+  .section-field input:focus { border-color: var(--accent); }
+
+  .btn { padding: 7px 16px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; border: none; transition: all 0.15s; display: inline-flex; align-items: center; gap: 5px; }
+  .btn-primary { background: var(--accent); color: white; }
+  .btn-primary:hover { background: #3a8eef; }
+  .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-gold { background: var(--gold); color: #1a1a1a; }
+  .btn-gold:hover { background: #d4b43a; }
+  .btn-gold:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-secondary { background: var(--surface2); color: var(--text); border: 1px solid var(--border); }
+  .btn-secondary:hover { border-color: var(--accent); }
+  .btn-sm { padding: 5px 11px; font-size: 12px; }
+  .ml-auto { margin-left: auto; }
+
+  .warn-banner { background: rgba(232,146,58,0.1); border: 1px solid rgba(232,146,58,0.3); border-radius: 6px; padding: 9px 13px; font-size: 12px; color: var(--warning); display: flex; align-items: center; gap: 8px; }
+  .info-banner { background: rgba(74,158,255,0.08); border: 1px solid rgba(74,158,255,0.25); border-radius: 6px; padding: 9px 13px; font-size: 12px; color: var(--accent); display: flex; align-items: flex-start; gap: 8px; }
+
+  .answer-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .answer-header { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .answer-status { font-size: 11px; padding: 2px 7px; border-radius: 10px; font-weight: 600; }
+  .answer-status.refs-found { background: rgba(61,186,110,0.15); color: var(--success); }
+  .answer-status.no-refs { background: rgba(232,90,74,0.15); color: var(--red); }
+  .answer-body { padding: 16px 18px; line-height: 1.75; font-size: 14px; }
+  .answer-text { white-space: pre-wrap; }
+
+  .citation { display: inline-block; background: rgba(232,200,74,0.15); border: 1px solid rgba(232,200,74,0.35); color: var(--gold); font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; font-family: var(--font-mono); }
+
+  .refs-block { border-top: 1px solid var(--border); padding: 12px 18px; background: rgba(0,0,0,0.12); }
+  .refs-title { font-size: 10px; text-transform: uppercase; letter-spacing: 1px; color: var(--text-muted); margin-bottom: 8px; }
+  .ref-item { display: flex; gap: 10px; padding: 7px 9px; border-radius: 5px; border: 1px solid var(--border); margin-bottom: 5px; font-size: 12px; background: var(--surface); }
+  .ref-tag { color: var(--gold); font-family: var(--font-mono); font-size: 11px; font-weight: 700; white-space: nowrap; padding-top: 1px; min-width: 160px; }
+  .ref-text { color: var(--text); line-height: 1.5; }
+  .answer-footer { padding: 9px 14px; border-top: 1px solid var(--border); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+  /* Expert audit styles */
+  .expert-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .check-type-card { background: var(--surface2); border: 2px solid var(--border); border-radius: var(--radius); padding: 12px; cursor: pointer; transition: all 0.15s; }
+  .check-type-card:hover { border-color: var(--gold); }
+  .check-type-card.selected { border-color: var(--gold); background: rgba(232,200,74,0.06); }
+  .check-type-card input[type=checkbox] { display: none; }
+  .check-icon { font-size: 20px; margin-bottom: 5px; }
+  .check-title { font-size: 13px; font-weight: 600; margin-bottom: 3px; }
+  .check-desc { font-size: 11px; color: var(--text-muted); line-height: 1.4; }
+
+  .progress-bar-wrap { background: var(--surface2); border-radius: 4px; height: 6px; overflow: hidden; margin-top: 8px; }
+  .progress-bar { height: 100%; background: var(--gold); border-radius: 4px; transition: width 0.4s; }
+
+  .issue-list { display: flex; flex-direction: column; gap: 8px; }
+  .issue-item { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .issue-header { padding: 9px 12px; display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .issue-sev { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 10px; white-space: nowrap; }
+  .issue-sev.crit { background: rgba(232,90,74,0.2); color: var(--red); }
+  .issue-sev.warn { background: rgba(232,146,58,0.2); color: var(--warning); }
+  .issue-sev.info { background: rgba(74,158,255,0.15); color: var(--accent); }
+  .issue-title { font-size: 13px; font-weight: 600; flex: 1; }
+  .issue-section { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+  .issue-body { padding: 0 12px 11px; font-size: 13px; line-height: 1.65; border-top: 1px solid var(--border); display: none; }
+  .issue-body.open { display: block; padding-top: 10px; }
+  .issue-norm { margin-top: 7px; padding: 6px 9px; background: rgba(232,200,74,0.08); border-radius: 5px; border-left: 3px solid var(--gold); font-size: 12px; color: var(--gold); font-family: var(--font-mono); }
+
+  .audit-summary { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; }
+  .audit-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+  .stat-box { background: var(--surface2); border-radius: 6px; padding: 10px; text-align: center; }
+  .stat-num { font-size: 24px; font-weight: 700; }
+  .stat-num.red { color: var(--red); }
+  .stat-num.warn { color: var(--warning); }
+  .stat-num.blue { color: var(--accent); }
+  .stat-num.green { color: var(--success); }
+  .stat-label { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+
+  .spinner { width: 15px; height: 15px; border: 2px solid rgba(74,158,255,0.3); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.7s linear infinite; display: inline-block; }
+  .spinner-gold { border-color: rgba(232,200,74,0.3); border-top-color: var(--gold); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .loading-msg { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; display: flex; align-items: center; gap: 12px; color: var(--text-muted); font-size: 14px; }
+
+  .tips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .tip-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; font-size: 12px; }
+  .tip-card .tip-icon { font-size: 18px; margin-bottom: 5px; }
+  .tip-card h4 { font-size: 12px; margin-bottom: 3px; }
+  .tip-card p { color: var(--text-muted); line-height: 1.5; }
+
+  .history-list { max-height: 160px; overflow-y: auto; padding: 4px 8px 8px; }
+  .history-item { padding: 6px 8px; border-radius: 5px; cursor: pointer; font-size: 11px; color: var(--text-muted); transition: background 0.15s; border: 1px solid transparent; margin-bottom: 3px; }
+  .history-item:hover { background: var(--surface2); border-color: var(--border); color: var(--text); }
+  .history-item .h-date { font-size: 10px; margin-top: 2px; }
+
+  ::-webkit-scrollbar { width: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+  .toast { position: fixed; bottom: 20px; right: 20px; background: var(--success); color: white; padding: 9px 16px; border-radius: 7px; font-size: 13px; font-weight: 600; opacity: 0; transform: translateY(8px); transition: all 0.3s; pointer-events: none; z-index: 1000; }
+  .toast.show { opacity: 1; transform: translateY(0); }
+
+  select { background: var(--surface2); border: 1px solid var(--border); border-radius: 4px; color: var(--text); font-size: 12px; padding: 5px 8px; outline: none; cursor: pointer; }
+  select:focus { border-color: var(--gold); }
+
+  @media (max-width: 860px) { .app { grid-template-columns: 1fr; } .sidebar { display: none; } .tips { grid-template-columns: 1fr; } .expert-grid { grid-template-columns: 1fr; } .audit-stats { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo-icon">🏛</div>
+  <div class="logo-text">
+    <h1>ЭкспертОтвет</h1>
+    <p>Помощник проектировщика-мостовика · Беларусь</p>
+  </div>
+  <div class="header-badge">ТКП · СНБ · ГОСТ · СНиП</div>
+</header>
+
+<div class="api-key-bar">
+  <span class="key-label">🔑 Google Gemini API Key:</span>
+  <input type="password" id="apiKeyInput" placeholder="gsk_..." oninput="updateKeyStatus()" autocomplete="off">
+  <span class="key-status empty" id="keyStatus">не указан</span>
+  <button onclick="testApiConnection()" style="background:rgba(74,158,255,0.15);border:1px solid rgba(74,158,255,0.4);color:var(--accent);padding:4px 12px;border-radius:4px;cursor:pointer;font-size:11px;white-space:nowrap;">🔌 Тест API</button>
+  <span id="testResult" style="font-size:11px;"></span>
+  <span class="key-link">
+    Бесплатно:
+    <a href="https://console.groq.com/keys" target="_blank">console.groq.com → API Keys → Create API Key</a>
+  </span>
+</div>
+
+<div class="app">
+  <aside class="sidebar">
+    <!-- Нормативы -->
+    <div class="panel-title"><span>📘</span> Нормативы (ТКП, ГОСТ, СНБ)</div>
+    <label class="upload-zone" id="uploadZoneNorm">
+      <input type="file" id="fileInputNorm" multiple accept=".pdf,.txt,.md">
+      <div class="upload-icon">📄</div>
+      <strong>Загрузить нормативы</strong>
+      <p style="margin-top:4px">TXT, PDF</p>
+    </label>
+    <div class="docs-list" id="docsListNorm" style="max-height:200px">
+      <div class="empty-docs">Загрузите нормативные документы</div>
+    </div>
+
+    <!-- Разделы проекта -->
+    <div class="sidebar-section">
+      <div class="panel-title"><span>📁</span> Разделы проекта (PDF)</div>
+      <label class="upload-zone" id="uploadZoneProj">
+        <input type="file" id="fileInputProj" multiple accept=".pdf,.txt,.md,.docx">
+        <div class="upload-icon">🗂</div>
+        <strong>Загрузить разделы</strong>
+        <p style="margin-top:4px">PDF, DOCX, TXT</p>
+      </label>
+      <div class="docs-list" id="docsListProj" style="max-height:220px">
+        <div class="empty-docs">Загрузите разделы проекта для экспертизы</div>
+      </div>
+    </div>
+
+    <!-- История -->
+    <div class="sidebar-section">
+      <div class="panel-title"><span>🕐</span> История</div>
+      <div class="history-list" id="historyList">
+        <div class="empty-docs">Нет истории</div>
+      </div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <div class="tabs">
+      <div class="tab active" onclick="switchTab('answer')">💬 Ответ на замечание</div>
+      <div class="tab tab-expert" onclick="switchTab('expert')">🔍 Экспертиза проекта</div>
+      <div class="tab" onclick="switchTab('template')">📄 Шаблон письма</div>
+      <div class="tab" onclick="switchTab('help')">❓ Справка</div>
+    </div>
+
+    <!-- === ВКЛАДКА: ОТВЕТ НА ЗАМЕЧАНИЕ === -->
+    <div class="content" id="tabAnswer">
+      <div class="warn-banner" id="nodocsWarner" style="display:none">
+        ⚠️ Нормативы не загружены. Ответ будет на основе знаний модели.
+      </div>
+
+      <div class="input-panel">
+        <div class="input-header"><div class="badge">1</div> Текст замечания эксперта</div>
+        <textarea id="remarkInput" placeholder="Вставьте замечание из заключения государственной экспертизы...
+
+Например: «Не предусмотрено устройство барьерных ограждений на пролётном строении по ТКП 45-3.03-227-2010»" rows="5"></textarea>
+        <div class="input-footer">
+          <div class="section-field"><span>📋 Раздел:</span>
+            <input type="text" id="sectionInput" placeholder="КМ, АР, КЖ...">
+          </div>
+          <div class="ml-auto"></div>
+          <button class="btn btn-secondary btn-sm" onclick="clearAnswer()">Очистить</button>
+          <button class="btn btn-primary" id="submitBtn" onclick="generateAnswer()">⚡ Сформировать ответ</button>
+        </div>
+      </div>
+      <div id="outputArea"></div>
+      <div id="welcomeArea">
+        <div class="tips">
+          <div class="tip-card"><div class="tip-icon">🔑</div><h4>Получите бесплатный ключ</h4><p>OpenRouter.ai — бесплатно, работает в РБ/РФ. Регистрация на <strong style="color:var(--accent)">openrouter.ai/keys</strong> → Create Key</p></div>
+          <div class="tip-card"><div class="tip-icon">📎</div><h4>Загрузите нормативы</h4><p>Добавьте TXT-версии ТКП, СНБ, ГОСТ — AI ищет точные пункты в тексте документов.</p></div>
+          <div class="tip-card"><div class="tip-icon">🔍</div><h4>Новое: Экспертиза проекта</h4><p>Загрузите разделы PDF и запустите полный нормоконтроль проекта с перекрёстной проверкой.</p></div>
+          <div class="tip-card"><div class="tip-icon">🏷</div><h4>Точные ссылки</h4><p>Каждый тезис содержит ссылку <span class="citation">п. 5.3.2 ТКП 45-3.03-232</span> — готово для письма.</p></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- === ВКЛАДКА: ЭКСПЕРТИЗА ПРОЕКТА === -->
+    <div class="content" id="tabExpert" style="display:none">
+
+      <div class="info-banner">
+        <span>🤖</span>
+        <div>
+          <strong>AI-экспертиза проектной документации</strong><br>
+          Загрузите разделы проекта (PDF) и нормативы — AI проверит соответствие нормам, комплектность, логичность решений и совместимость разделов. Выдаст протокол замечаний как настоящий эксперт.
+        </div>
+      </div>
+
+      <div class="input-panel">
+        <div class="input-header"><div class="badge badge-gold">1</div> Параметры объекта</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;padding:12px 14px">
+          <div>
+            <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:3px">Наименование объекта</label>
+            <input type="text" id="expertObjName" placeholder="Мост через р. Неман..." style="width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:4px;color:var(--text);font-size:12px;padding:6px 8px;outline:none">
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:3px">Шифр проекта</label>
+            <input type="text" id="expertProjNum" placeholder="2024-МСТ-001" style="width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:4px;color:var(--text);font-size:12px;padding:6px 8px;outline:none">
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:3px">Стадия проектирования</label>
+            <select id="expertStage" style="width:100%">
+              <option value="П">П — Проект</option>
+              <option value="РД">РД — Рабочая документация</option>
+              <option value="ТЭО">ТЭО</option>
+              <option value="ЭП">ЭП — Эскизный проект</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="input-panel">
+        <div class="input-header"><div class="badge badge-gold">2</div> Выберите типы проверки</div>
+        <div style="padding:12px 14px">
+          <div class="expert-grid" id="checkTypesGrid">
+            <label class="check-type-card selected" onclick="toggleCheck(this)">
+              <input type="checkbox" checked value="normcontrol">
+              <div class="check-icon">📋</div>
+              <div class="check-title">Нормоконтроль</div>
+              <div class="check-desc">Проверка соответствия требованиям ТКП, ГОСТ, СНБ. Оформление, состав, комплектность.</div>
+            </label>
+            <label class="check-type-card selected" onclick="toggleCheck(this)">
+              <input type="checkbox" checked value="crosscheck">
+              <div class="check-icon">🔗</div>
+              <div class="check-title">Совместимость разделов</div>
+              <div class="check-desc">Соответствие марок, нагрузок, размеров между разными разделами проекта.</div>
+            </label>
+            <label class="check-type-card selected" onclick="toggleCheck(this)">
+              <input type="checkbox" checked value="solutions">
+              <div class="check-icon">⚙️</div>
+              <div class="check-title">Правильность решений</div>
+              <div class="check-desc">Логичность конструктивных, технологических и объёмно-планировочных решений.</div>
+            </label>
+            <label class="check-type-card selected" onclick="toggleCheck(this)">
+              <input type="checkbox" checked value="completeness">
+              <div class="check-icon">✅</div>
+              <div class="check-title">Комплектность</div>
+              <div class="check-desc">Наличие всех обязательных разделов и документов по ТКП 45-1.02-298.</div>
+            </label>
+          </div>
+        </div>
+        <div class="input-footer">
+          <div style="font-size:12px;color:var(--text-muted)">
+            Загружено разделов: <strong id="projCount" style="color:var(--gold)">0</strong> &nbsp;|&nbsp;
+            Нормативов: <strong id="normCount" style="color:var(--accent)">0</strong>
+          </div>
+          <div class="ml-auto"></div>
+          <button class="btn btn-gold" id="expertBtn" onclick="runExpertise()">🔍 Запустить экспертизу</button>
+        </div>
+      </div>
+
+      <div id="expertOutput"></div>
+
+    </div>
+
+    <!-- === ВКЛАДКА: ШАБЛОН === -->
+    <div class="content" id="tabTemplate" style="display:none">
+      <div class="input-panel">
+        <div class="input-header"><div class="badge">📄</div> Параметры письма</div>
+        <div style="padding:14px;display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <div>
+            <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:3px">Наименование организации</label>
+            <input type="text" id="orgName" placeholder="ОАО «Институт...»" style="width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:4px;color:var(--text);font-size:13px;padding:7px 9px;outline:none">
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:3px">Шифр проекта</label>
+            <input type="text" id="projectNum" placeholder="2024-МСТ-001" style="width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:4px;color:var(--text);font-size:13px;padding:7px 9px;outline:none">
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:3px">Наименование объекта</label>
+            <input type="text" id="objName" placeholder="Мост через р. Неман на км 45+200" style="width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:4px;color:var(--text);font-size:13px;padding:7px 9px;outline:none">
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:3px">Дата</label>
+            <input type="date" id="letterDate" style="width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:4px;color:var(--text);font-size:13px;padding:7px 9px;outline:none">
+          </div>
+        </div>
+        <div style="padding:0 14px 14px">
+          <button class="btn btn-primary" onclick="generateTemplate()">📋 Сформировать шаблон</button>
+        </div>
+      </div>
+      <div id="templateOutput"></div>
+    </div>
+
+    <!-- === ВКЛАДКА: СПРАВКА === -->
+    <div class="content" id="tabHelp" style="display:none">
+      <div class="answer-card">
+        <div class="answer-header"><span style="font-size:15px">📖</span><span style="font-weight:600">Инструкция</span></div>
+        <div class="answer-body" style="font-size:13px;line-height:1.9">
+          <p><strong style="color:var(--accent)">1. Получите бесплатный API-ключ OpenRouter</strong></p>
+          <p style="margin-bottom:12px">Перейдите на <a href="https://openrouter.ai/keys" target="_blank" style="color:var(--accent)">openrouter.ai/keys</a> → войдите через Google → «Create Key». Бесплатно, работает в Беларуси и России без блокировок. Ключ начинается с <strong>sk-or-</strong></p>
+          <p><strong style="color:var(--gold)">2. Экспертиза проекта (новое)</strong></p>
+          <p style="margin-bottom:12px">Загрузите разделы проекта в PDF/TXT в левую панель «Разделы проекта». Добавьте нормативы. Перейдите на вкладку «Экспертиза проекта», укажите объект и запустите проверку. AI анализирует каждый раздел и выдаёт протокол замечаний.<br><br>
+          <strong>Что проверяется:</strong><br>
+          • Нормоконтроль — соответствие ТКП, ГОСТ, СНБ<br>
+          • Совместимость разделов — марки, нагрузки, размеры<br>
+          • Правильность решений — логика конструктива<br>
+          • Комплектность — наличие обязательных документов</p>
+          <p><strong style="color:var(--accent)">3. Ответ на замечание</strong></p>
+          <p style="margin-bottom:12px">Вставьте текст замечания дословно. Укажите раздел. Нажмите «Сформировать ответ».</p>
+          <p style="color:var(--warning)">⚠️ Всегда проверяйте ссылки на нормативы перед отправкой. AI — вспомогательный инструмент.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast">✓ Скопировано</div>
+
+<script>
+const state = {
+  normDocs: [], projDocs: [], history: [],
+  currentAnswer: '', currentRefs: [],
+  auditResults: null, selectedChecks: ['normcontrol','crosscheck','solutions','completeness']
+};
+
+// ===== TAB SWITCHING =====
+function switchTab(name) {
+  const tabs = ['answer','expert','template','help'];
+  document.querySelectorAll('.tab').forEach((t, i) => t.classList.toggle('active', tabs[i] === name));
+  tabs.forEach(id => document.getElementById('tab' + id.charAt(0).toUpperCase() + id.slice(1)).style.display = id === name ? 'flex' : 'none');
+  if (name === 'expert') updateExpertCounts();
+}
+
+// ===== FILE UPLOAD =====
+function setupUpload(zoneId, inputId, type) {
+  const zone = document.getElementById(zoneId);
+  const input = document.getElementById(inputId);
+  zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('drag-over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
+  zone.addEventListener('drop', e => { e.preventDefault(); zone.classList.remove('drag-over'); handleFiles(Array.from(e.dataTransfer.files), type); });
+  input.addEventListener('change', () => handleFiles(Array.from(input.files), type));
+}
+setupUpload('uploadZoneNorm', 'fileInputNorm', 'norm');
+setupUpload('uploadZoneProj', 'fileInputProj', 'proj');
+
+function handleFiles(files, type) {
+  files.forEach(file => {
+    if (!file.name.match(/\.(pdf|txt|md|docx)$/i)) return;
+    const id = Date.now() + Math.random();
+    const list = type === 'norm' ? state.normDocs : state.projDocs;
+    const doc = { id, name: file.name, size: fmtSize(file.size), content: '', status: 'loading', type };
+    list.push(doc);
+    renderDocLists();
+    const reader = new FileReader();
+    reader.onload = e => { doc.content = e.target.result; doc.status = 'ready'; renderDocLists(); updateWarning(); updateExpertCounts(); };
+    reader.onerror = () => { doc.status = 'error'; renderDocLists(); };
+    reader.readAsText(file, 'utf-8');
+  });
+  updateWarning();
+}
+
+function fmtSize(b) {
+  if (b < 1024) return b + ' B';
+  if (b < 1048576) return (b/1024).toFixed(0) + ' KB';
+  return (b/1048576).toFixed(1) + ' MB';
+}
+
+function renderDocLists() {
+  renderDocList('docsListNorm', state.normDocs, 'norm', '📘', 'Загрузите нормативные документы');
+  renderDocList('docsListProj', state.projDocs, 'proj', '📄', 'Загрузите разделы проекта для экспертизы');
+}
+
+function renderDocList(listId, docs, type, icon, emptyMsg) {
+  const list = document.getElementById(listId);
+  if (!docs.length) { list.innerHTML = `<div class="empty-docs">${emptyMsg}</div>`; return; }
+  list.innerHTML = docs.map(d => `
+    <div class="doc-item ${d.status==='ready' ? (type==='proj'?'project-doc':'active') : ''}">
+      <div class="doc-icon ${type==='proj'?'proj':'norm'}">${icon}</div>
+      <div class="doc-info">
+        <div class="doc-name" title="${d.name}">${d.name}</div>
+        <div class="doc-meta">${d.size}</div>
+        <div class="doc-badge ${d.status==='ready'?(type==='proj'?'proj-badge':'ready'):'loading'}">${d.status==='ready'?(type==='proj'?'📁 Раздел':'✓ Загружен'):'⏳ Загрузка...'}</div>
+      </div>
+      <button class="doc-remove" onclick="removeDoc('${d.id}','${type}')">✕</button>
+    </div>`).join('');
+}
+
+function removeDoc(id, type) {
+  if (type === 'norm') state.normDocs = state.normDocs.filter(d => d.id != id);
+  else state.projDocs = state.projDocs.filter(d => d.id != id);
+  renderDocLists(); updateWarning(); updateExpertCounts();
+}
+
+function updateWarning() {
+  const has = state.normDocs.some(d => d.status === 'ready');
+  document.getElementById('nodocsWarner').style.display = has ? 'none' : 'flex';
+}
+
+function updateExpertCounts() {
+  const pc = document.getElementById('projCount');
+  const nc = document.getElementById('normCount');
+  if (pc) pc.textContent = state.projDocs.filter(d => d.status==='ready').length;
+  if (nc) nc.textContent = state.normDocs.filter(d => d.status==='ready').length;
+}
+
+// ===== KEY STATUS =====
+function updateKeyStatus() {
+  const v = document.getElementById('apiKeyInput').value.trim();
+  const el = document.getElementById('keyStatus');
+  if (v.startsWith('gsk_') && v.length > 10) { el.textContent = '✓ ключ введён'; el.className = 'key-status ok'; }
+  else if (v.length > 0) { el.textContent = '⚠ формат? (должен начинаться с gsk_)'; el.className = 'key-status bad'; }
+  else { el.textContent = 'не указан'; el.className = 'key-status empty'; }
+}
+
+// ===== GROQ API =====
+// Groq — быстрый, бесплатный, работает в РБ/РФ
+const GROQ_MODELS = [
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  'mixtral-8x7b-32768'
+];
+
+async function callGroq(systemPrompt, userMsg, apiKey) {
+  for (const model of GROQ_MODELS) {
+    let res;
+    try {
+      res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({
+          model: model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userMsg }
+          ],
+          max_tokens: 4096,
+          temperature: 0.1
+        })
+      });
+    } catch(fetchErr) {
+      throw new Error('Нет соединения с Groq. Проверьте интернет. (' + fetchErr.message + ')');
+    }
+    const data = await res.json();
+    if (data.error) {
+      const msg = data.error.message || JSON.stringify(data.error);
+      if (res.status === 429 || msg.includes('rate_limit')) { continue; }
+      if (res.status === 404 || msg.includes('not found')) { continue; }
+      throw new Error(msg);
+    }
+    const text = data.choices?.[0]?.message?.content || '';
+    if (!text) continue;
+    return text;
+  }
+  throw new Error('Ни одна модель Groq не ответила. Проверьте ключ на console.groq.com/keys');
+}
+
+// Алиас для совместимости с остальным кодом
+async function callGemini(systemPrompt, userMsg) {
+  const apiKey = document.getElementById('apiKeyInput').value.trim();
+  if (!apiKey) throw new Error('no_key');
+  return await callGroq(systemPrompt, userMsg, apiKey);
+}
+
+// ===== TEST API CONNECTION =====
+async function testApiConnection() {
+  const apiKey = document.getElementById('apiKeyInput').value.trim();
+  const el = document.getElementById('testResult');
+  if (!apiKey) { el.textContent = '⚠ Введите API ключ (gsk_...)'; el.style.color = 'var(--warning)'; return; }
+  el.innerHTML = `⏳ Проверяю Groq...`; el.style.color = 'var(--text-muted)';
+  try {
+    const result = await callGroq('Ты помощник.', 'Скажи только слово ОК', apiKey);
+    el.innerHTML = `✅ Работает! Ответ: "${result.trim().substring(0,50)}"`;
+    el.style.color = 'var(--success)';
+  } catch(e) {
+    el.innerHTML = `❌ ${e.message}`;
+    el.style.color = 'var(--red)';
+  }
+}
+
+// ===== ANSWER TO REMARK =====
+function clearAnswer() {
+  document.getElementById('remarkInput').value = '';
+  document.getElementById('sectionInput').value = '';
+  document.getElementById('outputArea').innerHTML = '';
+  document.getElementById('welcomeArea').style.display = 'block';
+}
+
+async function generateAnswer() {
+  const remark = document.getElementById('remarkInput').value.trim();
+  if (!remark) { alert('Введите текст замечания'); return; }
+  const apiKey = document.getElementById('apiKeyInput').value.trim();
+  if (!apiKey) {
+    document.getElementById('outputArea').innerHTML = `<div class="warn-banner">🔑 Укажите Groq API Key (gsk_...). <a href="https://console.groq.com/keys" target="_blank" style="color:var(--accent)">console.groq.com → API Keys</a> (бесплатно)</div>`;
+    return;
+  }
+
+  const section = document.getElementById('sectionInput').value.trim();
+  const btn = document.getElementById('submitBtn');
+  btn.disabled = true;
+  document.getElementById('welcomeArea').style.display = 'none';
+  document.getElementById('outputArea').innerHTML = `<div class="loading-msg"><div class="spinner"></div>Анализирую замечание, ищу ссылки в нормативах...</div>`;
+
+  const readyDocs = state.normDocs.filter(d => d.status === 'ready');
+  const docsCtx = readyDocs.map(d => `=== ${d.name} ===\n${d.content.substring(0,6000)}\n`).join('\n');
+
+  const sys = `Ты — эксперт по проектированию мостов в РБ. Формируй профессиональные ответы на замечания государственной экспертизы.
+ПРАВИЛА: 1) Каждый тезис ОБЯЗАН содержать точную ссылку «п. X.X ТКП/ГОСТ/СНБ [название]». 2) Если загружены документы — ищи пункты в них. 3) Без документов — указывай точные номера нормативов РБ. 4) НИКОГДА без нормативной ссылки. 5) Деловой стиль. 6) В конце — список нормативов с полными реквизитами. Язык: только русский.`;
+
+  const userMsg = docsCtx
+    ? `НОРМАТИВЫ:\n${docsCtx}\n\n---\nЗАМЕЧАНИЕ${section?' ('+section+')':''}:\n${remark}\n\nДай ответ с ТОЧНЫМИ ссылками на пункты. Приоритет — загруженные документы.`
+    : `ЗАМЕЧАНИЕ${section?' ('+section+')':''}:\n${remark}\n\nДай ответ с точными ссылками на нормативы РБ по мостостроению.`;
+
+  try {
+    const text = await callGemini(sys, userMsg);
+    const refs = extractRefs(text);
+    state.currentAnswer = text; state.currentRefs = refs;
+    state.history.unshift({ remark: remark.substring(0,65)+(remark.length>65?'…':''), answer: text, date: new Date().toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}) });
+    renderHistory();
+    renderAnswer(text, refs, refs.length > 0, section);
+  } catch(e) {
+    const msg = e.message === 'no_key' ? '🔑 Укажите API-ключ Gemini вверху страницы.' : '❌ Ошибка: ' + e.message;
+    document.getElementById('outputArea').innerHTML = `<div class="answer-card"><div class="answer-body" style="color:var(--red)">${msg}</div></div>`;
+  }
+  btn.disabled = false;
+}
+
+// ===== EXPERTISE =====
+function toggleCheck(label) {
+  const cb = label.querySelector('input[type=checkbox]');
+  setTimeout(() => {
+    cb.checked = !cb.checked;
+    label.classList.toggle('selected', cb.checked);
+  }, 0);
+}
+
+async function runExpertise() {
+  const apiKey = document.getElementById('apiKeyInput').value.trim();
+  if (!apiKey) {
+    document.getElementById('expertOutput').innerHTML = `<div class="warn-banner">🔑 Укажите Google Gemini API Key вверху страницы.</div>`; return;
+  }
+
+  const readyProj = state.projDocs.filter(d => d.status === 'ready');
+  if (!readyProj.length) {
+    document.getElementById('expertOutput').innerHTML = `<div class="warn-banner">📁 Загрузите разделы проекта в левой панели «Разделы проекта».</div>`; return;
+  }
+
+  const selectedChecks = Array.from(document.querySelectorAll('#checkTypesGrid input[type=checkbox]:checked')).map(cb => cb.value);
+  if (!selectedChecks.length) {
+    document.getElementById('expertOutput').innerHTML = `<div class="warn-banner">⚠️ Выберите хотя бы один тип проверки.</div>`; return;
+  }
+
+  const objName = document.getElementById('expertObjName').value || 'Не указан';
+  const projNum = document.getElementById('expertProjNum').value || '—';
+  const stage = document.getElementById('expertStage').value;
+  const normDocs = state.normDocs.filter(d => d.status === 'ready');
+
+  const btn = document.getElementById('expertBtn');
+  btn.disabled = true;
+
+  document.getElementById('expertOutput').innerHTML = `
+    <div class="loading-msg">
+      <div class="spinner spinner-gold"></div>
+      <div>
+        <div>Запускаю AI-экспертизу... Анализирую <strong>${readyProj.length}</strong> разделов</div>
+        <div class="progress-bar-wrap"><div class="progress-bar" id="auditProgress" style="width:0%"></div></div>
+        <div id="auditStatus" style="font-size:11px;color:var(--text-muted);margin-top:5px">Инициализация...</div>
+      </div>
+    </div>`;
+
+  const allIssues = [];
+  const total = readyProj.length;
+
+  for (let i = 0; i < readyProj.length; i++) {
+    const doc = readyProj[i];
+    const pct = Math.round(((i+1)/total)*90);
+    setProgress(pct, `Проверяю: ${doc.name}`);
+
+    const normCtx = normDocs.length
+      ? normDocs.map(n => `=== НОРМАТИВ: ${n.name} ===\n${n.content.substring(0,4000)}\n`).join('\n')
+      : '';
+
+    const checksDesc = {
+      normcontrol: 'нормоконтроль (соответствие ТКП, ГОСТ, СНБ, оформление, состав)',
+      crosscheck: 'совместимость с другими разделами (марки материалов, нагрузки, размеры, отметки)',
+      solutions: 'правильность и логичность конструктивных решений',
+      completeness: 'комплектность (наличие обязательных разделов, документов по ТКП 45-1.02)'
+    };
+    const checksList = selectedChecks.map(c => '- ' + checksDesc[c]).join('\n');
+
+    const sys = `Ты — государственный эксперт по проектированию мостов в РБ со стажем 20 лет. Проводишь профессиональный нормоконтроль проектной документации.
+
+ЗАДАЧА: Проверь раздел проектной документации и найди ВСЕ замечания.
+
+ТИПЫ ПРОВЕРКИ (обязательно по каждому):
+${checksList}
+
+ФОРМАТ ОТВЕТА — строго JSON-массив замечаний:
+[
+  {
+    "severity": "critical|warning|info",
+    "section": "название раздела",
+    "title": "краткое название замечания (до 80 символов)",
+    "description": "подробное описание проблемы (2-4 предложения)",
+    "normRef": "п. X.X.X ТКП/ГОСТ/СНБ [полное название норматива]",
+    "fix": "что именно исправить (1-2 предложения)"
+  }
+]
+
+ПРАВИЛА:
+- severity critical = нарушение обязательных норм, угроза безопасности
+- severity warning = несоответствие нормам, требует исправления
+- severity info = рекомендация, замечание по оформлению
+- Каждое замечание ОБЯЗАНО содержать нормативную ссылку в поле normRef
+- Если нарушений нет — верни пустой массив []
+- Только JSON, никакого другого текста`;
+
+    const userMsg = `ОБЪЕКТ: ${objName}\nШИФР: ${projNum}\nСТАДИЯ: ${stage}
+${normCtx ? '\nЗАГРУЖЕННЫЕ НОРМАТИВЫ:\n' + normCtx : ''}
+
+РАЗДЕЛ ПРОЕКТА: ${doc.name}
+СОДЕРЖИМОЕ:
+${doc.content.substring(0, 10000)}
+
+Найди ВСЕ замечания. Верни только JSON.`;
+
+    try {
+      const raw = await callGemini(sys, userMsg);
+      const jsonMatch = raw.match(/\[[\s\S]*\]/);
+      if (jsonMatch) {
+        const issues = JSON.parse(jsonMatch[0]);
+        issues.forEach(iss => {
+          allIssues.push({ ...iss, docName: doc.name });
+        });
+      }
+    } catch(e) {
+      allIssues.push({
+        severity: 'info', section: doc.name, docName: doc.name,
+        title: 'Ошибка анализа раздела',
+        description: `Не удалось проанализировать раздел: ${e.message}`,
+        normRef: '', fix: 'Проверьте формат файла или повторите запрос.'
+      });
+    }
+  }
+
+  // Cross-section check if multiple docs
+  if (readyProj.length > 1 && selectedChecks.includes('crosscheck')) {
+    setProgress(95, 'Проверяю совместимость разделов...');
+    try {
+      const summaries = readyProj.map(d => `Раздел "${d.name}":\n${d.content.substring(0, 2000)}`).join('\n\n---\n\n');
+      const sys2 = `Ты — государственный эксперт по мостам. Проверь СОВМЕСТИМОСТЬ разделов проекта между собой. Найди противоречия: несовпадение марок материалов, нагрузок, отметок, размеров между разными разделами. Верни JSON-массив замечаний того же формата.`;
+      const raw2 = await callGemini(sys2, `ОБЪЕКТ: ${objName}\nШИФР: ${projNum}\n\nВСЕ РАЗДЕЛЫ:\n${summaries}\n\nНайди противоречия между разделами. Только JSON.`);
+      const jsonMatch2 = raw2.match(/\[[\s\S]*\]/);
+      if (jsonMatch2) {
+        const crossIssues = JSON.parse(jsonMatch2[0]);
+        crossIssues.forEach(iss => allIssues.push({ ...iss, docName: '🔗 Межразделная', section: 'Совместимость разделов' }));
+      }
+    } catch(e) {}
+  }
+
+  setProgress(100, 'Формирую протокол...');
+  setTimeout(() => renderAuditResults(allIssues, objName, projNum, stage), 500);
+  btn.disabled = false;
+}
+
+function setProgress(pct, msg) {
+  const bar = document.getElementById('auditProgress');
+  const status = document.getElementById('auditStatus');
+  if (bar) bar.style.width = pct + '%';
+  if (status) status.textContent = msg;
+}
+
+function renderAuditResults(issues, objName, projNum, stage) {
+  state.auditResults = { issues, objName, projNum, stage, date: new Date() };
+
+  const crits = issues.filter(i => i.severity === 'critical');
+  const warns = issues.filter(i => i.severity === 'warning');
+  const infos = issues.filter(i => i.severity === 'info');
+  const total = issues.length;
+
+  const verdict = crits.length > 0
+    ? `<span style="color:var(--red)">❌ НЕ СООТВЕТСТВУЕТ — требуется доработка</span>`
+    : warns.length > 0
+      ? `<span style="color:var(--warning)">⚠️ ТРЕБУЕТСЯ ДОРАБОТКА</span>`
+      : `<span style="color:var(--success)">✅ ЗАМЕЧАНИЯ НЕЗНАЧИТЕЛЬНЫ</span>`;
+
+  document.getElementById('expertOutput').innerHTML = `
+    <div class="audit-summary">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+        <div>
+          <div style="font-size:15px;font-weight:700">Протокол AI-экспертизы</div>
+          <div style="font-size:12px;color:var(--text-muted)">${objName} · ${projNum} · Стадия ${stage} · ${new Date().toLocaleDateString('ru-RU')}</div>
+        </div>
+        <div style="font-size:13px">${verdict}</div>
+      </div>
+      <div class="audit-stats">
+        <div class="stat-box"><div class="stat-num red">${crits.length}</div><div class="stat-label">Критических</div></div>
+        <div class="stat-box"><div class="stat-num warn">${warns.length}</div><div class="stat-label">Замечаний</div></div>
+        <div class="stat-box"><div class="stat-num blue">${infos.length}</div><div class="stat-label">Рекомендаций</div></div>
+        <div class="stat-box"><div class="stat-num ${total>0?'red':'green'}">${total}</div><div class="stat-label">Всего</div></div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-secondary btn-sm" onclick="copyAuditReport()">📋 Копировать протокол</button>
+        <button class="btn btn-secondary btn-sm" onclick="filterIssues('all')">Все (${total})</button>
+        <button class="btn btn-secondary btn-sm" onclick="filterIssues('critical')" style="color:var(--red)">Критические (${crits.length})</button>
+        <button class="btn btn-secondary btn-sm" onclick="filterIssues('warning')" style="color:var(--warning)">Замечания (${warns.length})</button>
+      </div>
+    </div>
+
+    <div class="issue-list" id="issueList">
+      ${issues.length === 0
+        ? '<div class="answer-card"><div class="answer-body" style="color:var(--success);text-align:center;font-size:15px">✅ Замечаний не выявлено</div></div>'
+        : issues.map((iss, i) => renderIssueItem(iss, i)).join('')
+      }
+    </div>`;
+}
+
+function renderIssueItem(iss, i) {
+  const sevLabel = { critical: '🔴 Критическое', warning: '🟡 Замечание', info: '🔵 Рекомендация' };
+  const sevClass = { critical: 'crit', warning: 'warn', info: 'info' };
+  return `
+    <div class="issue-item" data-sev="${iss.severity}">
+      <div class="issue-header" onclick="toggleIssue(${i})">
+        <div class="issue-sev ${sevClass[iss.severity]}">${sevLabel[iss.severity]||iss.severity}</div>
+        <div class="issue-title">${escHtml(iss.title||'Замечание')}</div>
+        <div class="issue-section">${escHtml(iss.docName||iss.section||'')}</div>
+        <span style="color:var(--text-muted);font-size:12px">▼</span>
+      </div>
+      <div class="issue-body" id="issue-body-${i}">
+        <p>${escHtml(iss.description||'')}</p>
+        ${iss.fix ? `<p style="margin-top:8px;color:var(--text-muted)"><strong>Как исправить:</strong> ${escHtml(iss.fix)}</p>` : ''}
+        ${iss.normRef ? `<div class="issue-norm">${escHtml(iss.normRef)}</div>` : ''}
+      </div>
+    </div>`;
+}
+
+function toggleIssue(i) {
+  const body = document.getElementById('issue-body-' + i);
+  if (body) body.classList.toggle('open');
+}
+
+function filterIssues(sev) {
+  document.querySelectorAll('.issue-item').forEach(el => {
+    el.style.display = (sev === 'all' || el.dataset.sev === sev) ? '' : 'none';
+  });
+}
+
+function copyAuditReport() {
+  if (!state.auditResults) return;
+  const { issues, objName, projNum, stage, date } = state.auditResults;
+  const lines = [
+    `ПРОТОКОЛ AI-ЭКСПЕРТИЗЫ ПРОЕКТНОЙ ДОКУМЕНТАЦИИ`,
+    `Объект: ${objName}`,
+    `Шифр: ${projNum} | Стадия: ${stage}`,
+    `Дата: ${date.toLocaleDateString('ru-RU')}`,
+    `Всего замечаний: ${issues.length}`,
+    ``,
+    ...issues.map((iss, i) => [
+      `${i+1}. [${iss.severity.toUpperCase()}] ${iss.title}`,
+      `   Раздел: ${iss.docName || iss.section || ''}`,
+      `   ${iss.description}`,
+      iss.fix ? `   Исправление: ${iss.fix}` : '',
+      iss.normRef ? `   Норматив: ${iss.normRef}` : '',
+      ``
+    ].filter(Boolean).join('\n'))
+  ];
+  navigator.clipboard.writeText(lines.join('\n')).then(() => showToast('✓ Протокол скопирован'));
+}
+
+// ===== REFS & RENDER =====
+function extractRefs(text) {
+  const pats = [
+    /п\.?\s*(\d+[\.\d]*)\s+(ТКП[^\n,\.]{3,40})/gi,
+    /п\.?\s*(\d+[\.\d]*)\s+(СНБ[^\n,\.]{3,35})/gi,
+    /п\.?\s*(\d+[\.\d]*)\s+(ГОСТ[^\n,\.]{3,35})/gi,
+    /п\.?\s*(\d+[\.\d]*)\s+(СНиП[^\n,\.]{3,35})/gi,
+    /п\.?\s*(\d+[\.\d]*)\s+(СП\s+[\d\.\-]+[^\n,\.]{0,25})/gi,
+  ];
+  const seen = new Set(); const refs = [];
+  pats.forEach(re => {
+    let m; re.lastIndex = 0;
+    while ((m = re.exec(text)) !== null) {
+      const key = m[0].substring(0,55);
+      if (!seen.has(key)) { seen.add(key); refs.push({ num: m[1], doc: m[2].trim().replace(/[,;]+$/,''), full: m[0].trim() }); }
+    }
+  });
+  return refs.slice(0, 8);
+}
+
+function renderAnswer(text, refs, hasRefs, section) {
+  let html = escHtml(text);
+  const rePat = /(п\.?\s*\d+[\.\d]*\s+(?:ТКП|СНБ|ГОСТ|СНиП|СП)[^\s,;\n]*(?:\s+[\d\-\.]+(?:-\d+)*)?)/gi;
+  html = html.replace(rePat, m => `<span class="citation">${m}</span>`);
+  document.getElementById('outputArea').innerHTML = `
+    <div class="answer-card">
+      <div class="answer-header">
+        <span style="font-size:14px">📋</span>
+        <span style="font-weight:600">Ответ на замечание${section?' · '+section:''}</span>
+        <div class="answer-status ${hasRefs?'refs-found':'no-refs'}">${hasRefs?'✓ '+refs.length+' нормат. ссылок':'⚠ ссылки не найдены'}</div>
+      </div>
+      <div class="answer-body"><div class="answer-text">${html}</div></div>
+      ${refs.length?`<div class="refs-block"><div class="refs-title">📌 Использованные нормативы</div>${refs.map(r=>`<div class="ref-item"><div class="ref-tag">п.${r.num} ${r.doc.substring(0,20)}…</div><div class="ref-text">${r.doc}</div></div>`).join('')}</div>`:''}
+      <div class="answer-footer">
+        <button class="btn btn-secondary btn-sm" onclick="copyAnswer()">📋 Копировать ответ</button>
+        <button class="btn btn-secondary btn-sm" onclick="copyWithRefs()">📎 С реквизитами</button>
+        <div class="ml-auto" style="font-size:11px;color:var(--text-muted)">Проверьте ссылки перед отправкой</div>
+      </div>
+    </div>`;
+}
+
+function escHtml(t) { return (t||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function copyAnswer() { navigator.clipboard.writeText(state.currentAnswer).then(()=>showToast('✓ Скопировано')); }
+function copyWithRefs() {
+  const r = state.currentRefs.map(r=>`• п.${r.num} ${r.doc}`).join('\n');
+  navigator.clipboard.writeText(state.currentAnswer+(r?'\n\nИспользованные нормативы:\n'+r:'')).then(()=>showToast('✓ Скопировано с реквизитами'));
+}
+function showToast(msg) {
+  const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show');
+  setTimeout(()=>t.classList.remove('show'), 2200);
+}
+
+function renderHistory() {
+  const el = document.getElementById('historyList');
+  if (!state.history.length) { el.innerHTML = '<div class="empty-docs">Нет истории</div>'; return; }
+  el.innerHTML = state.history.slice(0,8).map((h,i)=>`
+    <div class="history-item" onclick="loadHistory(${i})">${escHtml(h.remark)}<div class="h-date">${h.date}</div></div>`).join('');
+}
+
+function loadHistory(i) {
+  const h = state.history[i];
+  const refs = extractRefs(h.answer);
+  state.currentAnswer = h.answer; state.currentRefs = refs;
+  renderAnswer(h.answer, refs, refs.length > 0, '');
+  document.getElementById('welcomeArea').style.display = 'none';
+  switchTab('answer');
+}
+
+function generateTemplate() {
+  const org = document.getElementById('orgName').value || '[Организация]';
+  const proj = document.getElementById('projectNum').value || '[Шифр]';
+  const obj = document.getElementById('objName').value || '[Объект]';
+  const date = document.getElementById('letterDate').value
+    ? new Date(document.getElementById('letterDate').value).toLocaleDateString('ru-RU')
+    : new Date().toLocaleDateString('ru-RU');
+  const tmpl = `${org}\n\nГАУ «Главгосстройэкспертиза»\n\nИсх. №_______ от ${date}\n\nОТВЕТ НА ЗАМЕЧАНИЯ государственной экспертизы\n\nОбъект: ${obj}\nШифр: ${proj}\n\nВ ответ на замечания государственной экспертизы к проектной документации сообщаем следующее:\n\n№ | Замечание | Ответ | Нормативное обоснование\n--|-----------|-------|------------------------\n1.|           |       |\n2.|           |       |\n3.|           |       |\n\n[Вставьте сформированные ответы]\n\nГлавный инженер проекта _______________\nГАП _______________\n\n${date}`;
+  document.getElementById('templateOutput').innerHTML = `
+    <div class="answer-card">
+      <div class="answer-header"><span>📄</span><span style="font-weight:600">Шаблон письма</span></div>
+      <div class="answer-body"><pre style="font-size:13px;white-space:pre-wrap;font-family:var(--font-body);line-height:1.7">${escHtml(tmpl)}</pre></div>
+      <div class="answer-footer">
+        <button class="btn btn-primary btn-sm" onclick="navigator.clipboard.writeText(${JSON.stringify(tmpl)}).then(()=>showToast('Скопировано'))">📋 Копировать</button>
+      </div>
+    </div>`;
+}
+
+// Init
+document.getElementById('letterDate').valueAsDate = new Date();
+updateWarning();
+updateExpertCounts();
+</script>
+</body>
+</html>
