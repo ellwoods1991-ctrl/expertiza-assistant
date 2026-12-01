@@ -751,11 +751,42 @@ ${doc.content.substring(0, 2000)}
 
     try {
       const raw = await callGemini(sys, userMsg);
-      const jsonMatch = raw.match(/\[[\s\S]*\]/);
+      // Ищем JSON массив в ответе
+      const jsonMatch = raw.match(/\[[\s\S]*?\]/s) || raw.match(/\[[\s\S]*\]/);
       if (jsonMatch) {
-        const issues = JSON.parse(jsonMatch[0]);
+        let issues;
+        try { issues = JSON.parse(jsonMatch[0]); } catch(e2) {
+          // Попробуем починить JSON
+          const fixed = jsonMatch[0].replace(/,\s*]/g, ']').replace(/,\s*}/g, '}');
+          issues = JSON.parse(fixed);
+        }
         issues.forEach(iss => {
-          allIssues.push({ ...iss, docName: doc.name });
+          // Нормализуем поля — модель может использовать разные имена
+          const normalized = {
+            severity: iss.severity || iss.type || iss.level || iss.критичность || 'warning',
+            section: iss.section || iss.раздел || iss.section_name || doc.name,
+            title: iss.title || iss.заголовок || iss.name || iss.замечание || iss.issue || 'Замечание',
+            description: iss.description || iss.описание || iss.text || iss.detail || iss.details || iss.content || iss.comment || '',
+            normRef: iss.normRef || iss.norm_ref || iss.норматив || iss.reference || iss.нормативная_ссылка || iss.norm || '',
+            fix: iss.fix || iss.исправление || iss.recommendation || iss.решение || iss.action || '',
+            docName: doc.name
+          };
+          // Если description пустой — собираем из всех строковых полей
+          if (!normalized.description) {
+            const extra = Object.entries(iss)
+              .filter(([k,v]) => typeof v === 'string' && !['severity','section','title','normRef','fix','type','level'].includes(k))
+              .map(([k,v]) => v).join(' ');
+            normalized.description = extra || 'Подробности не указаны';
+          }
+          allIssues.push(normalized);
+        });
+      } else {
+        // Модель вернула текст без JSON — покажем как замечание
+        allIssues.push({
+          severity: 'info', section: doc.name, docName: doc.name,
+          title: 'Результат анализа',
+          description: raw.substring(0, 500),
+          normRef: '', fix: ''
         });
       }
     } catch(e) {
