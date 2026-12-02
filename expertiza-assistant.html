@@ -364,6 +364,12 @@
               <div class="check-title">Комплектность</div>
               <div class="check-desc">Наличие всех обязательных разделов и документов по ТКП 45-1.02-298.</div>
             </label>
+            <label class="check-type-card selected" onclick="toggleCheck(this)">
+              <input type="checkbox" checked value="spec">
+              <div class="check-icon">📋</div>
+              <div class="check-title">Спецификации</div>
+              <div class="check-desc">Все позиции спецификации проставлены на листах, объёмы соответствуют чертежам.</div>
+            </label>
           </div>
         </div>
         <div class="input-footer">
@@ -434,11 +440,20 @@
 
 <div class="toast" id="toast">✓ Скопировано</div>
 
+<!-- PDF.js для чтения PDF-файлов -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+// Указываем воркер PDF.js
+if (typeof pdfjsLib !== 'undefined') {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+}
+</script>
+
 <script>
 const state = {
   normDocs: [], projDocs: [], history: [],
   currentAnswer: '', currentRefs: [],
-  auditResults: null, selectedChecks: ['normcontrol','crosscheck','solutions','completeness']
+  auditResults: null, selectedChecks: ['normcontrol','crosscheck','solutions','completeness','spec']
 };
 
 // ===== TAB SWITCHING =====
@@ -466,13 +481,55 @@ function handleFiles(files, type) {
     if (!file.name.match(/\.(pdf|txt|md|docx)$/i)) return;
     const id = Date.now() + Math.random();
     const list = type === 'norm' ? state.normDocs : state.projDocs;
-    const doc = { id, name: file.name, size: fmtSize(file.size), content: '', status: 'loading', type };
+    const doc = { id, name: file.name, size: fmtSize(file.size), content: '', pages: [], status: 'loading', type };
     list.push(doc);
     renderDocLists();
-    const reader = new FileReader();
-    reader.onload = e => { doc.content = e.target.result; doc.status = 'ready'; renderDocLists(); updateWarning(); updateExpertCounts(); };
-    reader.onerror = () => { doc.status = 'error'; renderDocLists(); };
-    reader.readAsText(file, 'utf-8');
+
+    if (file.name.match(/\.pdf$/i)) {
+      // Читаем PDF через PDF.js постранично
+      const reader = new FileReader();
+      reader.onload = async e => {
+        try {
+          const typedArray = new Uint8Array(e.target.result);
+          const pdf = await pdfjsLib.getDocument({ data: typedArray }).promise;
+          const pageTexts = [];
+          for (let p = 1; p <= pdf.numPages; p++) {
+            const page = await pdf.getPage(p);
+            const content = await page.getTextContent();
+            const text = content.items.map(item => item.str).join(' ');
+            pageTexts.push({ page: p, text: text.trim() });
+          }
+          doc.pages = pageTexts;
+          doc.content = pageTexts.map(p => `[Лист ${p.page}]\n${p.text}`).join('\n\n');
+          doc.pageCount = pdf.numPages;
+          doc.status = 'ready';
+        } catch(err) {
+          doc.content = '';
+          doc.status = 'error';
+          doc.error = err.message;
+        }
+        renderDocLists(); updateWarning(); updateExpertCounts();
+      };
+      reader.onerror = () => { doc.status = 'error'; renderDocLists(); };
+      reader.readAsArrayBuffer(file);
+    } else {
+      // TXT/MD/DOCX — как раньше текстом
+      const reader = new FileReader();
+      reader.onload = e => {
+        doc.content = e.target.result;
+        // Разбиваем на "страницы" по 2000 символов для унификации
+        doc.pages = [];
+        const chunkSize = 2000;
+        for (let i = 0; i < doc.content.length; i += chunkSize) {
+          doc.pages.push({ page: Math.floor(i/chunkSize)+1, text: doc.content.slice(i, i+chunkSize) });
+        }
+        doc.pageCount = doc.pages.length;
+        doc.status = 'ready';
+        renderDocLists(); updateWarning(); updateExpertCounts();
+      };
+      reader.onerror = () => { doc.status = 'error'; renderDocLists(); };
+      reader.readAsText(file, 'utf-8');
+    }
   });
   updateWarning();
 }
@@ -496,8 +553,8 @@ function renderDocList(listId, docs, type, icon, emptyMsg) {
       <div class="doc-icon ${type==='proj'?'proj':'norm'}">${icon}</div>
       <div class="doc-info">
         <div class="doc-name" title="${d.name}">${d.name}</div>
-        <div class="doc-meta">${d.size}</div>
-        <div class="doc-badge ${d.status==='ready'?(type==='proj'?'proj-badge':'ready'):'loading'}">${d.status==='ready'?(type==='proj'?'📁 Раздел':'✓ Загружен'):'⏳ Загрузка...'}</div>
+        <div class="doc-meta">${d.size}${d.pageCount ? ` · ${d.pageCount} стр.` : ''}</div>
+        <div class="doc-badge ${d.status==='ready'?(type==='proj'?'proj-badge':'ready'):d.status==='error'?'loading':'loading'}">${d.status==='ready'?(type==='proj'?`📁 ${d.pageCount||'?'} стр.`:'✓ Загружен'):d.status==='error'?'❌ Ошибка':'⏳ Чтение...'}</div>
       </div>
       <button class="doc-remove" onclick="removeDoc('${d.id}','${type}')">✕</button>
     </div>`).join('');
@@ -694,64 +751,85 @@ async function runExpertise() {
     </div>`;
 
   const allIssues = [];
-  const total = readyProj.length;
+  const totalDocs = readyProj.length;
 
-  for (let i = 0; i < readyProj.length; i++) {
-    const doc = readyProj[i];
-    const pct = Math.round(((i+1)/total)*90);
-    setProgress(pct, `Проверяю: ${doc.name}`);
+  // Нормативный контекст (сжатый, чтобы не съедал токены)
+  const normCtx = normDocs.length
+    ? normDocs.map(n => `=== ${n.name} ===\n${(n.content||'').substring(0,600)}`).join('\n\n')
+    : '';
 
-    const normCtx = normDocs.length
-      ? normDocs.map(n => `=== НОРМАТИВ: ${n.name} ===\n${n.content.substring(0,800)}\n`).join('\n')
-      : '';
+  const checksDesc = {
+    normcontrol:  'нормоконтроль (ТКП, ГОСТ, СНБ, СНиП — оформление, состав, обозначения)',
+    crosscheck:   'совместимость разделов (марки материалов, нагрузки, отметки, размеры)',
+    solutions:    'правильность конструктивных решений (логика, безопасность)',
+    completeness: 'комплектность по ТКП 45-1.02-295 (состав, наименования, шифры)',
+    spec:         'спецификации — наличие всех позиций на листах, правильность объёмов, отсутствие «пустых» позиций'
+  };
+  const checksList = selectedChecks.map(c => '- ' + (checksDesc[c]||c)).join('\n');
 
-    const checksDesc = {
-      normcontrol: 'нормоконтроль (соответствие ТКП, ГОСТ, СНБ, оформление, состав)',
-      crosscheck: 'совместимость с другими разделами (марки материалов, нагрузки, размеры, отметки)',
-      solutions: 'правильность и логичность конструктивных решений',
-      completeness: 'комплектность (наличие обязательных разделов, документов по ТКП 45-1.02)'
-    };
-    const checksList = selectedChecks.map(c => '- ' + checksDesc[c]).join('\n');
+  const SYS_PROMPT = `Ты — государственный эксперт (нормоконтролёр) по мостостроению в РБ, стаж 20 лет.
+Проводишь детальный нормоконтроль проектной документации.
 
-    const sys = `Ты — государственный эксперт по проектированию мостов в РБ со стажем 20 лет. Проводишь профессиональный нормоконтроль проектной документации.
-
-ЗАДАЧА: Проверь раздел проектной документации и найди ВСЕ замечания.
+ЗАДАЧА: Проверь КАЖДЫЙ лист/страницу и найди ВСЕ замечания.
 
 ТИПЫ ПРОВЕРКИ:
 ${checksList}
 
-ФОРМАТ ОТВЕТА — строго JSON-массив:
+ДЛЯ СПЕЦИФИКАЦИЙ ДОПОЛНИТЕЛЬНО:
+- Все позиции, указанные в спецификации, должны быть проставлены (замаркированы) на соответствующих листах
+- Объёмы и количества в спецификации должны соответствовать чертежу
+- Недопустимы позиции без ссылки на лист и позиции без объёма/количества
+
+ФОРМАТ ОТВЕТА — строго JSON-массив, без пояснений:
 [
   {
     "severity": "critical|warning|info",
-    "sheet": "номер листа или позиция (л.1, л.5, Таблица 2, п.3.1, Общие данные — из текста документа; если не определить — \"—\")",
-    "remark": "КРАТКОЕ замечание: суть нарушения в одном предложении (до 100 символов)",
-    "normRef": "п. X.X.X ТКП XX-X.XX-XXX или ГОСТ XXXXX или СНиП X.XX-XX — наименование норматива",
-    "details": "подробное описание: что конкретно нарушено и почему это проблема (2-3 предложения)",
-    "fix": "что именно сделать: добавить / исправить / указать"
+    "sheet": "л.1 / л.5 / Спецификация / Таблица 2 — из текста; если неизвестно: \"—\"",
+    "remark": "суть замечания одной фразой (до 100 символов)",
+    "normRef": "п.X.X.X ТКП XX-X.XX-XXX-XXXX [название] — ОБЯЗАТЕЛЬНО конкретный пункт",
+    "details": "что именно нарушено и почему (2-3 предложения)",
+    "fix": "конкретное действие: что добавить / исправить / указать"
   }
 ]
+Только JSON. Если нарушений нет — [].`;
 
-ПРАВИЛА:
-- severity critical = нарушение обязательных норм безопасности
-- severity warning = несоответствие нормативу, требует исправления
-- severity info = замечание по оформлению
-- normRef ОБЯЗАТЕЛЕН — конкретный пункт (не «ТКП» без номера)
-- sheet — ищи в тексте: «Лист», «л.», номера страниц, заголовки разделов
-- Если нарушений нет — верни []
-- Только JSON, никакого другого текста`;
+  // ---- Обрабатываем каждый документ чанками по 3 страницы ----
+  for (let di = 0; di < readyProj.length; di++) {
+    const doc = readyProj[di];
 
-    const userMsg = `ОБЪЕКТ: ${objName}\nШИФР: ${projNum}\nСТАДИЯ: ${stage}
-${normCtx ? '\nЗАГРУЖЕННЫЕ НОРМАТИВЫ:\n' + normCtx : ''}
+    // Формируем чанки: группируем pages по 3 страницы
+    const pages = doc.pages && doc.pages.length > 0
+      ? doc.pages
+      : [{ page: 1, text: doc.content || '' }]; // fallback
 
-РАЗДЕЛ ПРОЕКТА: ${doc.name}
-СОДЕРЖИМОЕ:
-${doc.content.substring(0, 2000)}
+    const PAGES_PER_CHUNK = 3;
+    const chunks = [];
+    for (let p = 0; p < pages.length; p += PAGES_PER_CHUNK) {
+      chunks.push(pages.slice(p, p + PAGES_PER_CHUNK));
+    }
 
-Найди ВСЕ замечания. Верни только JSON.`;
+    const totalChunks = chunks.length;
+
+    for (let ci = 0; ci < chunks.length; ci++) {
+      const chunk = chunks[ci];
+      const pageNums = chunk.map(p => p.page).join(', ');
+      const chunkText = chunk.map(p => `[Лист ${p.page}]\n${p.text}`).join('\n\n');
+
+      const pct = Math.round(((di * totalChunks + ci + 1) / (totalDocs * totalChunks)) * 88);
+      setProgress(pct, `${doc.name} — листы ${pageNums} из ${pages.length}`);
+
+      const userMsg = `ОБЪЕКТ: ${objName}
+ШИФР: ${projNum} | СТАДИЯ: ${stage}
+ДОКУМЕНТ: ${doc.name} (всего ${pages.length} листов)
+ЛИСТЫ В ЭТОМ ФРАГМЕНТЕ: ${pageNums}
+${normCtx ? `\nНОРМАТИВЫ (выдержки):\n${normCtx}\n` : ''}
+--- СОДЕРЖИМОЕ ЛИСТОВ ---
+${chunkText.substring(0, 3500)}
+
+Верни только JSON-массив замечаний по этим листам.`;
 
     try {
-      const raw = await callGemini(sys, userMsg);
+      const raw = await callGemini(SYS_PROMPT, userMsg);
       // Ищем JSON массив в ответе
       const jsonMatch = raw.match(/\[[\s\S]*?\]/s) || raw.match(/\[[\s\S]*\]/);
       if (jsonMatch) {
@@ -786,35 +864,47 @@ ${doc.content.substring(0, 2000)}
           allIssues.push(normalized);
         });
       } else {
-        // Модель вернула текст без JSON — покажем как замечание
+        // Модель вернула текст без JSON
         allIssues.push({
-          severity: 'info', section: doc.name, docName: doc.name,
-          title: 'Результат анализа',
-          description: raw.substring(0, 500),
-          normRef: '', fix: ''
+          severity: 'info', docShort: doc.name.replace(/\.[^.]+$/,''), docName: doc.name,
+          sheet: `листы ${pageNums}`, title: 'Результат анализа (текст)',
+          description: raw.substring(0, 400), normRef: '', fix: ''
         });
       }
     } catch(e) {
       allIssues.push({
-        severity: 'info', section: doc.name, docName: doc.name,
-        title: 'Ошибка анализа раздела',
-        description: `Не удалось проанализировать раздел: ${e.message}`,
-        normRef: '', fix: 'Проверьте формат файла или повторите запрос.'
+        severity: 'info', docShort: doc.name.replace(/\.[^.]+$/,''), docName: doc.name,
+        sheet: `листы ${pageNums}`, title: 'Ошибка анализа',
+        description: `${e.message}`,
+        normRef: '', fix: 'Повторите запрос или проверьте API-ключ.'
       });
     }
-  }
+    } // конец for (ci)
+  } // конец for (di)
 
   // Cross-section check if multiple docs
   if (readyProj.length > 1 && selectedChecks.includes('crosscheck')) {
-    setProgress(95, 'Проверяю совместимость разделов...');
+    setProgress(93, 'Проверяю совместимость разделов...');
     try {
-      const summaries = readyProj.map(d => `Раздел "${d.name}":\n${d.content.substring(0, 800)}`).join('\n\n---\n\n');
-      const sys2 = `Ты — государственный эксперт по мостам. Проверь СОВМЕСТИМОСТЬ разделов проекта между собой. Найди противоречия: несовпадение марок материалов, нагрузок, отметок, размеров между разными разделами. Верни JSON-массив замечаний того же формата.`;
-      const raw2 = await callGemini(sys2, `ОБЪЕКТ: ${objName}\nШИФР: ${projNum}\n\nВСЕ РАЗДЕЛЫ:\n${summaries}\n\nНайди противоречия между разделами. Только JSON.`);
+      const summaries = readyProj.map(d => {
+        const firstPages = (d.pages||[]).slice(0,2).map(p=>`[Лист ${p.page}] ${p.text}`).join('\n');
+        return `=== ${d.name} ===\n${firstPages || (d.content||'').substring(0,800)}`;
+      }).join('\n\n');
+      const sys2 = `Эксперт-нормоконтролёр. Найди ПРОТИВОРЕЧИЯ между разделами: несовпадение марок, нагрузок, отметок, размеров. Верни JSON-массив того же формата.`;
+      const raw2 = await callGemini(sys2, `ОБЪЕКТ: ${objName} | ШИФР: ${projNum}\n\n${summaries.substring(0,3000)}\n\nНайди противоречия. Только JSON.`);
       const jsonMatch2 = raw2.match(/\[[\s\S]*\]/);
       if (jsonMatch2) {
         const crossIssues = JSON.parse(jsonMatch2[0]);
-        crossIssues.forEach(iss => allIssues.push({ ...iss, docName: '🔗 Межразделная', section: 'Совместимость разделов' }));
+        crossIssues.forEach(iss => allIssues.push({
+          severity: iss.severity||'warning',
+          docShort: '🔗 Межразделная',
+          docName: '🔗 Межразделная проверка',
+          sheet: iss.sheet||'—',
+          title: iss.remark||iss.title||'Противоречие',
+          description: iss.details||iss.description||'',
+          normRef: iss.normRef||'',
+          fix: iss.fix||''
+        }));
       }
     } catch(e) {}
   }
