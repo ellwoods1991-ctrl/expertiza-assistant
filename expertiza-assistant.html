@@ -596,28 +596,29 @@ const GROQ_MODELS = [
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+function setStatusMsg(msg) {
+  const el = document.getElementById('auditStatus');
+  if (el) el.textContent = msg;
+}
+
 async function callGroq(systemPrompt, userMsg, apiKey) {
   let lastErr = '';
-  // Пробуем каждую модель с retry при rate limit
   for (const model of GROQ_MODELS) {
     let attempts = 0;
-    while (attempts < 4) {
+    while (attempts < 8) {
       attempts++;
       let res;
       try {
         res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${apiKey}`
-          },
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
           body: JSON.stringify({
-            model: model,
+            model,
             messages: [
               { role: 'system', content: systemPrompt },
               { role: 'user', content: userMsg }
             ],
-            max_tokens: 1500,
+            max_tokens: 1200,
             temperature: 0.1
           })
         });
@@ -627,32 +628,27 @@ async function callGroq(systemPrompt, userMsg, apiKey) {
       const rawText = await res.text();
       let data;
       try { data = JSON.parse(rawText); } catch(e) {
-        throw new Error('Groq вернул неожиданный ответ: ' + rawText.substring(0, 200));
+        throw new Error('Groq: неожиданный ответ: ' + rawText.substring(0, 150));
       }
       if (data.error) {
         const msg = data.error.message || JSON.stringify(data.error);
         lastErr = `[${model}] ${msg}`;
         if (res.status === 429 || msg.includes('rate_limit') || msg.includes('Rate limit')) {
-          // Извлекаем время ожидания из сообщения (например "try again in 4.8s")
-          const waitMatch = msg.match(/in (\d+(?:\.\d+)?)s/);
-          const waitSec = waitMatch ? Math.ceil(parseFloat(waitMatch[1])) + 1 : 8;
-          console.log(`Rate limit на ${model}, ждём ${waitSec}с (попытка ${attempts})`);
-          // Показываем пользователю что ждём
-          const bar = document.getElementById('auditProgress');
-          if (bar) { const lbl = bar.querySelector('.prog-label'); if(lbl) lbl.textContent = `⏳ Лимит Groq — ожидание ${waitSec}с (попытка ${attempts}/4)...`; }
+          const waitMatch = msg.match(/in\s+(\d+(?:\.\d+)?)\s*s/i);
+          const waitSec = waitMatch ? Math.ceil(parseFloat(waitMatch[1])) + 2 : 15;
+          setStatusMsg(`⏳ Лимит Groq (${model}) — ожидание ${waitSec}с... (попытка ${attempts}/8)`);
           await sleep(waitSec * 1000);
-          continue; // retry той же модели
+          continue;
         }
-        if (res.status === 404 || msg.includes('not found') || msg.includes('decommissioned')) { break; }
+        if (res.status === 404 || msg.includes('not found') || msg.includes('decommissioned')) break;
         throw new Error(msg);
       }
       const text = data.choices?.[0]?.message?.content || '';
-      if (!text) { lastErr = `[${model}] пустой ответ: ${rawText.substring(0,100)}`; break; }
+      if (!text) { lastErr = `[${model}] пустой ответ`; break; }
       return text;
     }
-    // Эта модель исчерпала попытки — пробуем следующую
   }
-  throw new Error('Groq не ответил. Последняя ошибка: ' + lastErr);
+  throw new Error('Groq не ответил. ' + lastErr);
 }
 
 // Алиас для совместимости с остальным кодом
@@ -761,10 +757,14 @@ async function runExpertise() {
   document.getElementById('expertOutput').innerHTML = `
     <div class="loading-msg">
       <div class="spinner spinner-gold"></div>
-      <div>
+      <div style="flex:1">
         <div>Запускаю AI-экспертизу... Анализирую <strong>${readyProj.length}</strong> разделов</div>
         <div class="progress-bar-wrap"><div class="progress-bar" id="auditProgress" style="width:0%"></div></div>
         <div id="auditStatus" style="font-size:11px;color:var(--text-muted);margin-top:5px">Инициализация...</div>
+        <div id="auditCounter" style="font-size:11px;color:var(--gold);margin-top:3px"></div>
+        <div style="font-size:11px;color:var(--text-muted);margin-top:6px">
+          ⚠ Groq бесплатный тариф: 8000 токенов/мин. Между листами — пауза 8с. Для крупных проектов анализ займёт несколько минут.
+        </div>
       </div>
     </div>`;
 
@@ -833,57 +833,64 @@ ${chunkText.substring(0, 2200)}
 Проверь лист ${pageNums}. Верни только JSON-массив замечаний.`;
 
     try {
+      setStatusMsg(`Анализирую ${doc.name} — лист ${pageNums} из ${pages.length}...`);
       const raw = await callGemini(SYS_PROMPT, userMsg);
-      // Небольшая пауза между запросами — не перегружать TPM лимит
-      await sleep(2000);
-      // Ищем JSON массив в ответе
-      const jsonMatch = raw.match(/\[[\s\S]*?\]/s) || raw.match(/\[[\s\S]*\]/);
-      if (jsonMatch) {
-        let issues;
-        try { issues = JSON.parse(jsonMatch[0]); } catch(e2) {
-          // Попробуем починить JSON
-          const fixed = jsonMatch[0].replace(/,\s*]/g, ']').replace(/,\s*}/g, '}');
-          issues = JSON.parse(fixed);
+      // Пауза после каждого ответа — восстанавливаем TPM лимит
+      await sleep(8000);
+
+      // Парсим JSON из ответа — ищем массив [...] жадно
+      let parsed = null;
+      // Сначала пробуем найти ```json ... ``` блок
+      const mdMatch = raw.match(/```(?:json)?\s*(\[[\s\S]*?\])\s*```/i);
+      const arrMatch = raw.match(/\[\s*\{[\s\S]*\}\s*\]/);
+      const rawJson = mdMatch ? mdMatch[1] : (arrMatch ? arrMatch[0] : null);
+
+      if (rawJson) {
+        try {
+          parsed = JSON.parse(rawJson);
+        } catch(e2) {
+          // Почистим и попробуем ещё раз
+          const fixed = rawJson
+            .replace(/,\s*([}\]])/g, '$1')   // trailing commas
+            .replace(/([{,]\s*)(\w+)\s*:/g, '$1"$2":'); // unquoted keys
+          try { parsed = JSON.parse(fixed); } catch(e3) { parsed = null; }
         }
-        issues.forEach(iss => {
-          // Нормализуем поля — модель может использовать разные имена
-          // Нормализуем — модель возвращает разные имена полей
+      }
+
+      const docShort = doc.name.replace(/\.[^.]+$/, '');
+      if (parsed && Array.isArray(parsed) && parsed.length > 0) {
+        parsed.forEach(iss => {
           const rawTitle = iss.remark || iss.title || iss.заголовок || iss.замечание || iss.name || iss.issue || 'Замечание';
-          const rawSheet = iss.sheet || iss.list || iss.лист || iss.лист_чертежа || iss.позиция || iss.position || '';
+          const rawSheet = iss.sheet || iss.list || iss.лист || iss.лист_чертежа || iss.позиция || iss.position || `л.${pageNums}`;
           const rawDesc  = iss.details || iss.description || iss.описание || iss.text || iss.detail || iss.content || iss.comment || '';
           const rawNorm  = iss.normRef || iss.norm_ref || iss.норматив || iss.reference || iss.нормативная_ссылка || iss.norm || '';
           const rawFix   = iss.fix || iss.исправление || iss.recommendation || iss.решение || iss.action || '';
-
-          // Имя файла без расширения — используем как «комплект»
-          const docShort = doc.name.replace(/\.[^.]+$/, '');
-
-          const normalized = {
+          allIssues.push({
             severity: iss.severity || iss.type || iss.level || iss.критичность || 'warning',
-            docShort,                          // шифр/имя файла
-            sheet: rawSheet,                   // номер листа из документа
-            title: rawTitle,
+            docShort, sheet: rawSheet, title: rawTitle,
             description: rawDesc || 'Подробности не указаны',
-            normRef: rawNorm,
-            fix: rawFix,
-            docName: doc.name
-          };
-          allIssues.push(normalized);
+            normRef: rawNorm, fix: rawFix, docName: doc.name
+          });
         });
+      } else if (parsed && Array.isArray(parsed) && parsed.length === 0) {
+        // Нарушений нет — это нормально
       } else {
-        // Модель вернула текст без JSON
+        // Текстовый ответ без JSON — сохраняем как есть
         allIssues.push({
-          severity: 'info', docShort: doc.name.replace(/\.[^.]+$/,''), docName: doc.name,
-          sheet: `листы ${pageNums}`, title: 'Результат анализа (текст)',
-          description: raw.substring(0, 400), normRef: '', fix: ''
+          severity: 'info', docShort, docName: doc.name,
+          sheet: `л.${pageNums}`, title: 'Ответ без структуры',
+          description: raw.substring(0, 500), normRef: '', fix: ''
         });
       }
     } catch(e) {
+      const docShort = doc.name.replace(/\.[^.]+$/, '');
       allIssues.push({
-        severity: 'info', docShort: doc.name.replace(/\.[^.]+$/,''), docName: doc.name,
-        sheet: `листы ${pageNums}`, title: 'Ошибка анализа',
-        description: `${e.message}`,
-        normRef: '', fix: 'Повторите запрос или проверьте API-ключ.'
+        severity: 'warning', docShort, docName: doc.name,
+        sheet: `л.${pageNums}`, title: `⚠ Ошибка анализа листа ${pageNums}`,
+        description: e.message, normRef: '', fix: 'Превышен лимит Groq — повторите позже или обновите страницу.'
       });
+      // При ошибке rate limit делаем паузу перед следующим листом
+      if (e.message.includes('Groq')) await sleep(15000);
     }
     } // конец for (ci)
   } // конец for (di)
