@@ -594,45 +594,63 @@ const GROQ_MODELS = [
   'openai/gpt-oss-20b'
 ];
 
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
 async function callGroq(systemPrompt, userMsg, apiKey) {
   let lastErr = '';
+  // Пробуем каждую модель с retry при rate limit
   for (const model of GROQ_MODELS) {
-    let res;
-    try {
-      res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model: model,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userMsg }
-          ],
-          max_tokens: 2048,
-          temperature: 0.1
-        })
-      });
-    } catch(fetchErr) {
-      throw new Error('Нет соединения с Groq. (' + fetchErr.message + ')');
+    let attempts = 0;
+    while (attempts < 4) {
+      attempts++;
+      let res;
+      try {
+        res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiKey}`
+          },
+          body: JSON.stringify({
+            model: model,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userMsg }
+            ],
+            max_tokens: 1500,
+            temperature: 0.1
+          })
+        });
+      } catch(fetchErr) {
+        throw new Error('Нет соединения с Groq. (' + fetchErr.message + ')');
+      }
+      const rawText = await res.text();
+      let data;
+      try { data = JSON.parse(rawText); } catch(e) {
+        throw new Error('Groq вернул неожиданный ответ: ' + rawText.substring(0, 200));
+      }
+      if (data.error) {
+        const msg = data.error.message || JSON.stringify(data.error);
+        lastErr = `[${model}] ${msg}`;
+        if (res.status === 429 || msg.includes('rate_limit') || msg.includes('Rate limit')) {
+          // Извлекаем время ожидания из сообщения (например "try again in 4.8s")
+          const waitMatch = msg.match(/in (\d+(?:\.\d+)?)s/);
+          const waitSec = waitMatch ? Math.ceil(parseFloat(waitMatch[1])) + 1 : 8;
+          console.log(`Rate limit на ${model}, ждём ${waitSec}с (попытка ${attempts})`);
+          // Показываем пользователю что ждём
+          const bar = document.getElementById('auditProgress');
+          if (bar) { const lbl = bar.querySelector('.prog-label'); if(lbl) lbl.textContent = `⏳ Лимит Groq — ожидание ${waitSec}с (попытка ${attempts}/4)...`; }
+          await sleep(waitSec * 1000);
+          continue; // retry той же модели
+        }
+        if (res.status === 404 || msg.includes('not found') || msg.includes('decommissioned')) { break; }
+        throw new Error(msg);
+      }
+      const text = data.choices?.[0]?.message?.content || '';
+      if (!text) { lastErr = `[${model}] пустой ответ: ${rawText.substring(0,100)}`; break; }
+      return text;
     }
-    const rawText = await res.text();
-    let data;
-    try { data = JSON.parse(rawText); } catch(e) {
-      throw new Error('Groq вернул неожиданный ответ: ' + rawText.substring(0, 200));
-    }
-    if (data.error) {
-      const msg = data.error.message || JSON.stringify(data.error);
-      lastErr = `[${model}] ${msg}`;
-      if (res.status === 429 || msg.includes('rate_limit')) { continue; }
-      if (res.status === 404 || msg.includes('not found') || msg.includes('decommissioned')) { continue; }
-      throw new Error(msg);
-    }
-    const text = data.choices?.[0]?.message?.content || '';
-    if (!text) { lastErr = `[${model}] пустой ответ: ${rawText.substring(0,100)}`; continue; }
-    return text;
+    // Эта модель исчерпала попытки — пробуем следующую
   }
   throw new Error('Groq не ответил. Последняя ошибка: ' + lastErr);
 }
@@ -767,31 +785,19 @@ async function runExpertise() {
   };
   const checksList = selectedChecks.map(c => '- ' + (checksDesc[c]||c)).join('\n');
 
-  const SYS_PROMPT = `Ты — государственный эксперт (нормоконтролёр) по мостостроению в РБ, стаж 20 лет.
-Проводишь детальный нормоконтроль проектной документации.
+  const SYS_PROMPT = `Эксперт ГП «Главгосстройэкспертиза» РБ, мостовые сооружения. Нормоконтроль по ТКП/ГОСТ/СНиП.
 
-ЗАДАЧА: Проверь КАЖДЫЙ лист/страницу и найди ВСЕ замечания.
+ЧЕРТЕЖИ (ТКП 45-1.02-295-2014, ГОСТ 21.1101-2013): основная надпись все графы; масштаб 1:50/1:100/1:200; размеры на всех элементах; отметки м с 3 знаками; сечения раскрыты; узлы пронумерованы.
+МОСТЫ (ТКП 45-3.04-279-2013, СНиП 2.05.03-84*): строит.подъём ≥1/700 пролёта; водоотвод уклон ≥20‰ трубки Ø≥150мм шаг≤6м; перила ≥1100мм (п.9.138); переходные плиты ≥3м.
+АРМИРОВАНИЕ (ТКП EN 1992-2, СНиП 2.03.01-84*): защ.слой рабочая ≥40мм конструкт ≥30мм; шаг ≤200мм; класс бетона В__ на каждом элементе.
+СПЕЦИФИКАЦИИ: маркировка каждой позиции на чертеже; ячейки количества заполнены; ссылки ГОСТ на изделия.
+${checksList ? 'ПРОВЕРКИ: '+checksList : ''}
 
-ТИПЫ ПРОВЕРКИ:
-${checksList}
+ПРАВИЛА: 1) Конкретно: «не проставлен размер ширины проезжей части л.3»; 2) normRef всегда с номером пункта «п.9.138 СНиП 2.05.03-84*»; 3) critical=угроза безопасности; warning=нарушение нормы; info=оформление.
 
-ДЛЯ СПЕЦИФИКАЦИЙ ДОПОЛНИТЕЛЬНО:
-- Все позиции, указанные в спецификации, должны быть проставлены (замаркированы) на соответствующих листах
-- Объёмы и количества в спецификации должны соответствовать чертежу
-- Недопустимы позиции без ссылки на лист и позиции без объёма/количества
-
-ФОРМАТ ОТВЕТА — строго JSON-массив, без пояснений:
-[
-  {
-    "severity": "critical|warning|info",
-    "sheet": "л.1 / л.5 / Спецификация / Таблица 2 — из текста; если неизвестно: \"—\"",
-    "remark": "суть замечания одной фразой (до 100 символов)",
-    "normRef": "п.X.X.X ТКП XX-X.XX-XXX-XXXX [название] — ОБЯЗАТЕЛЬНО конкретный пункт",
-    "details": "что именно нарушено и почему (2-3 предложения)",
-    "fix": "конкретное действие: что добавить / исправить / указать"
-  }
-]
-Только JSON. Если нарушений нет — [].`;
+ФОРМАТ только JSON-массив:
+[{"severity":"warning","sheet":"л.N","remark":"замечание до 100 символов","normRef":"п.X.X ТКП/ГОСТ","details":"что не так и что требует норма","fix":"что сделать"}]
+Если нарушений нет — []`;
 
   // ---- Обрабатываем каждый документ чанками по 3 страницы ----
   for (let di = 0; di < readyProj.length; di++) {
@@ -802,7 +808,7 @@ ${checksList}
       ? doc.pages
       : [{ page: 1, text: doc.content || '' }]; // fallback
 
-    const PAGES_PER_CHUNK = 3;
+    const PAGES_PER_CHUNK = 1; // 1 страница — укладываемся в 8000 TPM Groq
     const chunks = [];
     for (let p = 0; p < pages.length; p += PAGES_PER_CHUNK) {
       chunks.push(pages.slice(p, p + PAGES_PER_CHUNK));
@@ -820,16 +826,16 @@ ${checksList}
 
       const userMsg = `ОБЪЕКТ: ${objName}
 ШИФР: ${projNum} | СТАДИЯ: ${stage}
-ДОКУМЕНТ: ${doc.name} (всего ${pages.length} листов)
-ЛИСТЫ В ЭТОМ ФРАГМЕНТЕ: ${pageNums}
-${normCtx ? `\nНОРМАТИВЫ (выдержки):\n${normCtx}\n` : ''}
---- СОДЕРЖИМОЕ ЛИСТОВ ---
-${chunkText.substring(0, 3500)}
-
-Верни только JSON-массив замечаний по этим листам.`;
+ДОКУМЕНТ: ${doc.name} | ЛИСТ ${pageNums} из ${pages.length}
+--- СОДЕРЖИМОЕ ---
+${chunkText.substring(0, 2200)}
+---
+Проверь лист ${pageNums}. Верни только JSON-массив замечаний.`;
 
     try {
       const raw = await callGemini(SYS_PROMPT, userMsg);
+      // Небольшая пауза между запросами — не перегружать TPM лимит
+      await sleep(2000);
       // Ищем JSON массив в ответе
       const jsonMatch = raw.match(/\[[\s\S]*?\]/s) || raw.match(/\[[\s\S]*\]/);
       if (jsonMatch) {
