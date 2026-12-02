@@ -1051,7 +1051,7 @@ function copyAuditReport() {
         iss.fix ? `   Требование: ${iss.fix}` : '',
         ``
       ].filter(Boolean).join('\n');
-    }))
+    })
   ];
   navigator.clipboard.writeText(lines.join('\n')).then(() => showToast('✓ Протокол скопирован'));
 }
