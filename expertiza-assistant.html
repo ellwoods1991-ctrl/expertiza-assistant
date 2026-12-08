@@ -593,12 +593,70 @@ function updateExpertCounts() {
   if (nc) nc.textContent = state.normDocs.filter(d => d.status==='ready').length;
 }
 
+// ===== PROVIDER CONFIG =====
+const PROVIDER_CONFIG = {
+  groq: {
+    label: '🔑 Groq API Key:',
+    placeholder: 'gsk_...',
+    link: 'https://console.groq.com/keys',
+    linkText: 'console.groq.com → API Keys',
+    vision: false,
+    validateKey: v => v.startsWith('gsk_') && v.length > 10,
+    hint: 'формат gsk_...'
+  },
+  openrouter: {
+    label: '🔑 OpenRouter API Key:',
+    placeholder: 'sk-or-v1-...',
+    link: 'https://openrouter.ai/keys',
+    linkText: 'openrouter.ai → Keys',
+    vision: true,
+    validateKey: v => v.startsWith('sk-or-') && v.length > 10,
+    hint: 'формат sk-or-v1-...'
+  },
+  claude: {
+    label: '🔑 Anthropic API Key:',
+    placeholder: 'sk-ant-...',
+    link: 'https://console.anthropic.com/keys',
+    linkText: 'console.anthropic.com → API Keys',
+    vision: true,
+    validateKey: v => v.startsWith('sk-ant-') && v.length > 10,
+    hint: 'формат sk-ant-...'
+  }
+};
+
+function getProvider() {
+  return document.getElementById('providerSelect')?.value || 'groq';
+}
+
+function onProviderChange() {
+  const p = getProvider();
+  const cfg = PROVIDER_CONFIG[p];
+  document.getElementById('keyLabel').textContent = cfg.label;
+  document.getElementById('apiKeyInput').placeholder = cfg.placeholder;
+  document.getElementById('keyLinkA').href = cfg.link;
+  document.getElementById('keyLinkA').textContent = cfg.linkText;
+  // Показать/скрыть Vision
+  const vWrap = document.getElementById('visionToggleWrap');
+  if (vWrap) vWrap.style.display = cfg.vision ? 'flex' : 'none';
+  // Сбросить поле ключа и статус
+  document.getElementById('apiKeyInput').value = '';
+  document.getElementById('testResult').textContent = '';
+  updateKeyStatus();
+}
+
+function onVisionToggle() {
+  const on = document.getElementById('visionMode')?.checked;
+  setStatusMsg(on ? '🖼 Vision режим включён — AI будет видеть чертежи как картинки' : '');
+}
+
 // ===== KEY STATUS =====
 function updateKeyStatus() {
   const v = document.getElementById('apiKeyInput').value.trim();
   const el = document.getElementById('keyStatus');
-  if (v.startsWith('gsk_') && v.length > 10) { el.textContent = '✓ ключ введён'; el.className = 'key-status ok'; }
-  else if (v.length > 0) { el.textContent = '⚠ формат? (должен начинаться с gsk_)'; el.className = 'key-status bad'; }
+  const p = getProvider();
+  const cfg = PROVIDER_CONFIG[p];
+  if (cfg.validateKey(v)) { el.textContent = '✓ ключ введён'; el.className = 'key-status ok'; }
+  else if (v.length > 0) { el.textContent = `⚠ формат? (${cfg.hint})`; el.className = 'key-status bad'; }
   else { el.textContent = 'не указан'; el.className = 'key-status empty'; }
 }
 
@@ -666,22 +724,165 @@ async function callGroq(systemPrompt, userMsg, apiKey) {
   throw new Error('Groq не ответил. ' + lastErr);
 }
 
-// Алиас для совместимости с остальным кодом
-async function callGemini(systemPrompt, userMsg) {
+// ===== OPENROUTER API =====
+async function callOpenRouter(systemPrompt, userMsg, apiKey, imageBase64) {
+  // Бесплатные модели с Vision
+  const VISION_MODELS = [
+    'google/gemma-3-27b-it:free',
+    'meta-llama/llama-3.2-11b-vision-instruct:free',
+    'qwen/qwen2.5-vl-72b-instruct:free'
+  ];
+  const TEXT_MODELS = [
+    'meta-llama/llama-3.3-70b-instruct:free',
+    'deepseek/deepseek-r1-0528:free'
+  ];
+  const models = imageBase64 ? VISION_MODELS : TEXT_MODELS;
+
+  let userContent;
+  if (imageBase64) {
+    userContent = [
+      { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+      { type: 'text', text: userMsg }
+    ];
+  } else {
+    userContent = userMsg;
+  }
+
+  let lastErr = '';
+  for (const model of models) {
+    let attempts = 0;
+    while (attempts < 5) {
+      attempts++;
+      let res;
+      try {
+        res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiKey}`,
+            'HTTP-Referer': 'https://expertiza-assistant.app',
+            'X-Title': 'ЭкспертОтвет'
+          },
+          body: JSON.stringify({
+            model,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userContent }
+            ],
+            max_tokens: 1500,
+            temperature: 0.1
+          })
+        });
+      } catch(fetchErr) {
+        throw new Error('Нет соединения с OpenRouter. (' + fetchErr.message + ')');
+      }
+      const rawText = await res.text();
+      let data;
+      try { data = JSON.parse(rawText); } catch(e) {
+        throw new Error('OpenRouter: неожиданный ответ: ' + rawText.substring(0, 150));
+      }
+      if (data.error) {
+        const msg = data.error.message || JSON.stringify(data.error);
+        lastErr = `[${model}] ${msg}`;
+        if (res.status === 429) {
+          setStatusMsg(`⏳ Лимит OpenRouter (${model}) — ожидание 15с...`);
+          await sleep(15000);
+          continue;
+        }
+        break; // Попробовать следующую модель
+      }
+      const text = data.choices?.[0]?.message?.content || '';
+      if (!text) { lastErr = `[${model}] пустой ответ`; break; }
+      return text;
+    }
+  }
+  throw new Error('OpenRouter не ответил. ' + lastErr);
+}
+
+// ===== ANTHROPIC CLAUDE API =====
+async function callClaude(systemPrompt, userMsg, apiKey, imageBase64) {
+  let userContent;
+  if (imageBase64) {
+    userContent = [
+      { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: imageBase64 } },
+      { type: 'text', text: userMsg }
+    ];
+  } else {
+    userContent = [{ type: 'text', text: userMsg }];
+  }
+
+  let res;
+  try {
+    res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true'
+      },
+      body: JSON.stringify({
+        model: 'claude-3-haiku-20240307',
+        system: systemPrompt,
+        messages: [{ role: 'user', content: userContent }],
+        max_tokens: 1500
+      })
+    });
+  } catch(fetchErr) {
+    throw new Error('Нет соединения с Anthropic. (' + fetchErr.message + ')');
+  }
+  const rawText = await res.text();
+  let data;
+  try { data = JSON.parse(rawText); } catch(e) {
+    throw new Error('Anthropic: неожиданный ответ: ' + rawText.substring(0, 150));
+  }
+  if (data.error) {
+    throw new Error('Anthropic: ' + (data.error.message || JSON.stringify(data.error)));
+  }
+  const text = data.content?.[0]?.text || '';
+  if (!text) throw new Error('Anthropic: пустой ответ');
+  return text;
+}
+
+// ===== УНИВЕРСАЛЬНЫЙ ВЫЗОВ AI =====
+async function callAI(systemPrompt, userMsg, imageBase64) {
   const apiKey = document.getElementById('apiKeyInput').value.trim();
   if (!apiKey) throw new Error('no_key');
-  return await callGroq(systemPrompt, userMsg, apiKey);
+  const provider = getProvider();
+  const visionOn = document.getElementById('visionMode')?.checked;
+  const img = visionOn ? imageBase64 : undefined;
+
+  if (provider === 'groq') return await callGroq(systemPrompt, userMsg, apiKey);
+  if (provider === 'openrouter') return await callOpenRouter(systemPrompt, userMsg, apiKey, img);
+  if (provider === 'claude') return await callClaude(systemPrompt, userMsg, apiKey, img);
+  throw new Error('Неизвестный провайдер: ' + provider);
+}
+
+// Алиас для совместимости с остальным кодом
+async function callGemini(systemPrompt, userMsg, imageBase64) {
+  return await callAI(systemPrompt, userMsg, imageBase64);
 }
 
 // ===== TEST API CONNECTION =====
 async function testApiConnection() {
   const apiKey = document.getElementById('apiKeyInput').value.trim();
   const el = document.getElementById('testResult');
-  if (!apiKey) { el.textContent = '⚠ Введите API ключ (gsk_...)'; el.style.color = 'var(--warning)'; return; }
-  el.innerHTML = `⏳ Проверяю Groq...`; el.style.color = 'var(--text-muted)';
+  const provider = getProvider();
+  if (!apiKey) {
+    const cfg = PROVIDER_CONFIG[provider];
+    el.textContent = `⚠ Введите API ключ (${cfg.hint})`;
+    el.style.color = 'var(--warning)';
+    return;
+  }
+  const names = { groq: 'Groq', openrouter: 'OpenRouter', claude: 'Anthropic Claude' };
+  el.innerHTML = `⏳ Проверяю ${names[provider]}...`;
+  el.style.color = 'var(--text-muted)';
   try {
-    const result = await callGroq('Ты помощник.', 'Скажи только слово ОК', apiKey);
-    el.innerHTML = `✅ Работает! Ответ: "${result.trim().substring(0,50)}"`;
+    let result;
+    if (provider === 'groq') result = await callGroq('Ты помощник.', 'Скажи только слово ОК', apiKey);
+    else if (provider === 'openrouter') result = await callOpenRouter('Ты помощник.', 'Скажи только слово ОК', apiKey);
+    else if (provider === 'claude') result = await callClaude('Ты помощник.', 'Скажи только слово ОК', apiKey);
+    el.innerHTML = `✅ ${names[provider]} работает! "${result.trim().substring(0,40)}"`;
     el.style.color = 'var(--success)';
   } catch(e) {
     el.innerHTML = `❌ ${e.message}`;
