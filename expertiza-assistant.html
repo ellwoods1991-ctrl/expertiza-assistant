@@ -214,15 +214,30 @@
   <div class="header-badge">ТКП · СНБ · ГОСТ · СНиП</div>
 </header>
 
-<div class="api-key-bar">
-  <span class="key-label">🔑 Google Gemini API Key:</span>
-  <input type="password" id="apiKeyInput" placeholder="gsk_..." oninput="updateKeyStatus()" autocomplete="off">
+<div class="api-key-bar" style="flex-wrap:wrap;gap:8px">
+  <!-- Выбор провайдера -->
+  <span class="key-label">🤖 Провайдер AI:</span>
+  <select id="providerSelect" onchange="onProviderChange()" style="background:var(--surface2);border:1px solid rgba(74,158,255,0.4);color:var(--text);font-size:12px;padding:4px 8px;border-radius:4px;cursor:pointer">
+    <option value="groq">Groq — бесплатно (текст)</option>
+    <option value="openrouter">OpenRouter — бесплатные vision-модели 🖼</option>
+    <option value="claude">Anthropic Claude — платно, лучшее качество 🏆</option>
+  </select>
+
+  <!-- Поле ключа -->
+  <span class="key-label" id="keyLabel">🔑 Groq API Key:</span>
+  <input type="password" id="apiKeyInput" placeholder="gsk_..." oninput="updateKeyStatus()" autocomplete="off" style="width:280px">
   <span class="key-status empty" id="keyStatus">не указан</span>
-  <button onclick="testApiConnection()" style="background:rgba(74,158,255,0.15);border:1px solid rgba(74,158,255,0.4);color:var(--accent);padding:4px 12px;border-radius:4px;cursor:pointer;font-size:11px;white-space:nowrap;">🔌 Тест API</button>
+
+  <!-- Переключатель Vision -->
+  <label id="visionToggleWrap" style="display:none;align-items:center;gap:5px;cursor:pointer;font-size:12px;color:var(--accent)">
+    <input type="checkbox" id="visionMode" onchange="onVisionToggle()">
+    🖼 Vision (читает чертёж как изображение)
+  </label>
+
+  <button onclick="testApiConnection()" style="background:rgba(74,158,255,0.15);border:1px solid rgba(74,158,255,0.4);color:var(--accent);padding:4px 12px;border-radius:4px;cursor:pointer;font-size:11px;white-space:nowrap;">🔌 Тест</button>
   <span id="testResult" style="font-size:11px;"></span>
-  <span class="key-link">
-    Бесплатно:
-    <a href="https://console.groq.com/keys" target="_blank">console.groq.com → API Keys → Create API Key</a>
+  <span class="key-link" id="keyLink" style="margin-left:auto">
+    <a href="https://console.groq.com/keys" target="_blank" id="keyLinkA">console.groq.com → API Keys</a>
   </span>
 </div>
 
@@ -928,6 +943,16 @@ ${VALID_NORMS}
 - Если видишь число в спецификации — посчитай сам и сравни
 - severity: critical = угроза несущей способности/безопасности; warning = нарушение нормы; info = оформление
 
+КРИТИЧЕСКИ ВАЖНО — ОГРАНИЧЕНИЯ PDF-ТЕКСТА:
+⛔ PDF.js извлекает ТОЛЬКО текстовый слой. Штампы (основные надписи), рамки, таблицы спецификаций, размерные линии и большинство условных обозначений — это ВЕКТОРНАЯ ГРАФИКА, она в тексте НЕ появляется.
+ЗАПРЕЩЕНО делать замечания о «ОТСУТСТВИИ» следующего, если это просто не попало в текст:
+- «отсутствует основная надпись» / «не заполнен штамп» — НЕЛЬЗЯ, штамп всегда есть, просто не извлекается
+- «нет масштаба», «нет подписей», «нет даты» — только если они явно НЕ указаны рядом с текстовыми надписями
+- «не проставлены размеры» — только если на листе ЕСТЬ геометрия, но размерных чисел в тексте нет совсем
+- «отсутствует спецификация» — только если нет ни одной строки с позициями в тексте
+Правило: если что-то отсутствует в тексте — это может означать «не извлеклось из PDF», а не «не нарисовано».
+Делай замечание об «отсутствии» ТОЛЬКО когда в тексте листа есть косвенные свидетельства проблемы (например: упомянута конструкция, но ни одного размера нет), или когда элемент ОБЯЗАН быть текстовым (марки материалов в примечаниях, класс бетона в общих данных).
+
 ФОРМАТ ОТВЕТА — строго JSON-массив, ничего кроме него:
 [{"severity":"critical|warning|info","sheet":"л.N","remark":"конкретное замечание","normRef":"п.X.X СНиП 2.05.03-84*","details":"что именно нарушено и что требует норма","fix":"конкретное действие для исправления"}]
 Пустой массив [] если нарушений нет.`;
@@ -1382,8 +1407,42 @@ function extractRefs(text) {
 }
 
 function renderAnswer(text, refs, hasRefs, section) {
-  let html = escHtml(text);
-  const rePat = /(п\.?\s*\d+[\.\d]*\s+(?:ТКП|СНБ|ГОСТ|СНиП|СП)[^\s,;\n]*(?:\s+[\d\-\.]+(?:-\d+)*)?)/gi;
+  // Если AI вернул JSON-массив замечаний вместо текстового ответа — рендерим как карточки
+  const arrMatch = text.match(/\[\s*\{[\s\S]*\}\s*\]/);
+  if (arrMatch) {
+    try {
+      const issues = JSON.parse(arrMatch[0]);
+      if (Array.isArray(issues) && issues.length > 0) {
+        const cards = issues.map((iss, i) => {
+          const sevColor = {critical:'var(--red)', warning:'var(--warning)', info:'var(--accent)'};
+          const sevLabel = {critical:'КРИТИЧЕСКОЕ', warning:'ЗАМЕЧАНИЕ', info:'РЕКОМЕНДАЦИЯ'};
+          const color = sevColor[iss.severity] || 'var(--warning)';
+          return `<div style="border-left:4px solid ${color};background:var(--surface2);border-radius:6px;padding:10px 14px;margin-bottom:8px">
+            <div style="font-size:12px;font-weight:700;color:${color};margin-bottom:4px">${sevLabel[iss.severity]||'ЗАМЕЧАНИЕ'}</div>
+            <div style="font-weight:600;margin-bottom:6px">${escHtml(iss.remark||iss.title||'')}</div>
+            ${iss.normRef?`<div style="color:var(--gold);font-size:12px;margin-bottom:4px">📌 ${escHtml(iss.normRef)}</div>`:''}
+            ${iss.details?`<div style="font-size:13px;color:var(--text-muted);margin-bottom:4px">${escHtml(iss.details)}</div>`:''}
+            ${iss.fix?`<div style="font-size:13px;color:var(--success)">✔ ${escHtml(iss.fix)}</div>`:''}
+          </div>`;
+        }).join('');
+        document.getElementById('outputArea').innerHTML = `
+          <div class="answer-card">
+            <div class="answer-header"><span>📋</span><span style="font-weight:600">Ответ на замечание${section?' · '+section:''}</span></div>
+            <div class="answer-body">${cards}</div>
+            <div class="answer-footer">
+              <button class="btn btn-secondary btn-sm" onclick="copyAnswer()">📋 Копировать</button>
+            </div>
+          </div>`;
+        return;
+      }
+    } catch(e) {}
+  }
+
+  // Обычный текстовый ответ
+  let html = escHtml(text)
+    .replace(/\n/g, '<br>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  const rePat = /(п\.?\s*\d+[\.\d]*\s+(?:ТКП|СНБ|ГОСТ|СНиП|СН|СП|СТБ)[^\s,;<\n]*)/gi;
   html = html.replace(rePat, m => `<span class="citation">${m}</span>`);
   document.getElementById('outputArea').innerHTML = `
     <div class="answer-card">
