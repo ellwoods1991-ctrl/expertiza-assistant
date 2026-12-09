@@ -228,10 +228,29 @@
   <input type="password" id="apiKeyInput" placeholder="gsk_..." oninput="updateKeyStatus()" autocomplete="off" style="width:280px">
   <span class="key-status empty" id="keyStatus">не указан</span>
 
+  <!-- Своя модель (OpenRouter) -->
+  <input type="text" id="modelInput" placeholder="модель (необязательно), напр. anthropic/claude-sonnet-4.5" autocomplete="off" style="display:none;width:300px;background:var(--surface2);border:1px solid rgba(74,158,255,0.4);color:var(--text);font-size:12px;padding:4px 8px;border-radius:4px">
+
   <!-- Переключатель Vision -->
   <label id="visionToggleWrap" style="display:none;align-items:center;gap:5px;cursor:pointer;font-size:12px;color:var(--accent)">
     <input type="checkbox" id="visionMode" onchange="onVisionToggle()">
     🖼 Vision (читает чертёж как изображение)
+  </label>
+
+  <!-- Нарезка листа на фрагменты (для Vision) -->
+  <span id="tileWrap" style="display:none;align-items:center;gap:5px;font-size:12px;color:var(--accent)" title="Крупный лист режется на фрагменты — мелкие размеры читаются точнее, но вызовов к AI больше">
+    ✂ Нарезка:
+    <select id="tileMode" style="background:var(--surface2);border:1px solid rgba(74,158,255,0.4);color:var(--text);font-size:12px;padding:3px 6px;border-radius:4px">
+      <option value="2x2">2×2 (А2–А1)</option>
+      <option value="3x3">3×3 (А1–А0, мелкий шрифт)</option>
+      <option value="none">лист целиком</option>
+    </select>
+  </span>
+
+  <!-- Расчёт арифметики кодом -->
+  <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-size:12px;color:var(--accent)" title="Модель переписывает числа с чертежа, а массы, суммы размеров и объёмы считает программа. Добавляет по 1+ вызову AI на лист армирования/опалубки/спецификации">
+    <input type="checkbox" id="calcMode" checked>
+    🧮 Расчёт кодом
   </label>
 
   <button onclick="testApiConnection()" style="background:rgba(74,158,255,0.15);border:1px solid rgba(74,158,255,0.4);color:var(--accent);padding:4px 12px;border-radius:4px;cursor:pointer;font-size:11px;white-space:nowrap;">🔌 Тест</button>
@@ -512,11 +531,12 @@ function handleFiles(files, type) {
             const page = await pdf.getPage(p);
             const content = await page.getTextContent();
             const text = content.items.map(item => item.str).join(' ');
-            pageTexts.push({ page: p, text: text.trim() });
+            pageTexts.push({ page: p, text: text.trim(), items: buildTextItems(page, content) });
           }
           doc.pages = pageTexts;
           doc.content = pageTexts.map(p => `[Лист ${p.page}]\n${p.text}`).join('\n\n');
           doc.pageCount = pdf.numPages;
+          doc.pdf = pdf; // сохраняем для отрисовки листов (Vision)
           doc.status = 'ready';
         } catch(err) {
           doc.content = '';
@@ -638,6 +658,10 @@ function onProviderChange() {
   // Показать/скрыть Vision
   const vWrap = document.getElementById('visionToggleWrap');
   if (vWrap) vWrap.style.display = cfg.vision ? 'flex' : 'none';
+  const tw = document.getElementById('tileWrap');
+  if (tw) tw.style.display = cfg.vision ? 'flex' : 'none';
+  const mi = document.getElementById('modelInput');
+  if (mi) mi.style.display = (p === 'openrouter') ? 'inline-block' : 'none';
   // Сбросить поле ключа и статус
   document.getElementById('apiKeyInput').value = '';
   document.getElementById('testResult').textContent = '';
@@ -736,7 +760,8 @@ async function callOpenRouter(systemPrompt, userMsg, apiKey, imageBase64) {
     'meta-llama/llama-3.3-70b-instruct:free',
     'deepseek/deepseek-r1-0528:free'
   ];
-  const models = imageBase64 ? VISION_MODELS : TEXT_MODELS;
+  const customModel = (document.getElementById('modelInput')?.value || '').trim();
+  const models = customModel ? [customModel] : (imageBase64 ? VISION_MODELS : TEXT_MODELS);
 
   let userContent;
   if (imageBase64) {
@@ -843,6 +868,370 @@ async function callClaude(systemPrompt, userMsg, apiKey, imageBase64) {
   if (!text) throw new Error('Anthropic: пустой ответ');
   return text;
 }
+
+// ===== VISION: PDF-лист -> JPEG base64 =====
+// Чертежи большие (А1/А2), мелкий текст теряется при уменьшении, поэтому
+// рендерим с длинной стороной ~2600 px.
+async function renderPageToBase64(pdf, pageNum, maxSide = 2600, quality = 0.82) {
+  const page = await pdf.getPage(pageNum);
+  const base = page.getViewport({ scale: 1 });
+  const scale = maxSide / Math.max(base.width, base.height);
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(viewport.width);
+  canvas.height = Math.round(viewport.height);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport }).promise;
+  return canvas.toDataURL('image/jpeg', quality).split(',')[1];
+}
+
+// ===== РАСЧЁТНАЯ ПРОВЕРКА И НАРЕЗКА (START) =====
+// Идея: модель только ПЕРЕПИСЫВАЕТ числа с чертежа в JSON (по фрагментам, с опорой на
+// текстовый слой PDF с координатами), а арифметику выполняет код — модели считают плохо.
+
+// ---- (3) Текстовый слой с координатами ----
+function buildTextItems(page, content) {
+  const vp = page.getViewport({ scale: 1 });
+  const out = [];
+  for (const it of content.items) {
+    const s = (it.str || '').trim();
+    if (!s) continue;
+    const t = pdfjsLib.Util.transform(vp.transform, it.transform);
+    out.push({
+      s,
+      x: +(t[4] / vp.width).toFixed(4),
+      y: +(t[5] / vp.height).toFixed(4),
+      r: Math.abs(t[1]) > Math.abs(t[0]) ? 1 : 0
+    });
+  }
+  return out;
+}
+
+// Текст внутри прямоугольника rect (доли страницы) в виде «текст@X,Y» (X,Y — % фрагмента)
+function itemsToPrompt(items, rect, maxChars) {
+  if (!items || !items.length) return '';
+  maxChars = maxChars || 6000;
+  const r = rect || { x0: 0, y0: 0, x1: 1, y1: 1 };
+  const w = r.x1 - r.x0, h = r.y1 - r.y0;
+  const sel = items
+    .filter(i => i.x >= r.x0 && i.x <= r.x1 && i.y >= r.y0 && i.y <= r.y1)
+    .sort((a, b) => (Math.round(a.y * 200) - Math.round(b.y * 200)) || (a.x - b.x));
+  let out = '', cnt = 0;
+  for (const i of sel) {
+    const px = Math.round((i.x - r.x0) / w * 100);
+    const py = Math.round((i.y - r.y0) / h * 100);
+    const piece = i.s + '@' + px + ',' + py + (i.r ? '↻' : '');
+    if (out.length + piece.length + 3 > maxChars) { out += ' …(ещё ' + (sel.length - cnt) + ' эл.)'; break; }
+    out += (out ? ' | ' : '') + piece;
+    cnt++;
+  }
+  return out;
+}
+
+// ---- (1) Нарезка листа на фрагменты ----
+async function renderTiles(pdf, pageNum, cols, rows, tileSide, quality) {
+  tileSide = tileSide || 2000; quality = quality || 0.82;
+  const page = await pdf.getPage(pageNum);
+  const base = page.getViewport({ scale: 1 });
+  const ov = 0.06; // перекрытие фрагментов — чтобы размер на границе не потерялся
+  const tw = Math.min(base.width, base.width / cols * (1 + 2 * ov));
+  const th = Math.min(base.height, base.height / rows * (1 + 2 * ov));
+  let scale = tileSide / Math.max(tw, th);
+  scale = Math.min(scale, 14000 / Math.max(base.width, base.height), Math.sqrt(110e6 / (base.width * base.height)));
+  const vp = page.getViewport({ scale });
+  const full = document.createElement('canvas');
+  full.width = Math.round(vp.width); full.height = Math.round(vp.height);
+  const fctx = full.getContext('2d');
+  fctx.fillStyle = '#fff'; fctx.fillRect(0, 0, full.width, full.height);
+  await page.render({ canvasContext: fctx, viewport: vp }).promise;
+  const tiles = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const x0 = Math.max(0, (c - ov) / cols), x1 = Math.min(1, (c + 1 + ov) / cols);
+      const y0 = Math.max(0, (r - ov) / rows), y1 = Math.min(1, (r + 1 + ov) / rows);
+      const sx = Math.round(x0 * full.width), sy = Math.round(y0 * full.height);
+      const sw = Math.max(1, Math.round((x1 - x0) * full.width)), sh = Math.max(1, Math.round((y1 - y0) * full.height));
+      const tc = document.createElement('canvas'); tc.width = sw; tc.height = sh;
+      tc.getContext('2d').drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
+      tiles.push({ img: tc.toDataURL('image/jpeg', quality).split(',')[1], rect: { x0, y0, x1, y1 }, label: (r + 1) + '.' + (c + 1) });
+      tc.width = 0;
+    }
+  }
+  full.width = 0;
+  return tiles;
+}
+
+// ---- (2) Извлечение данных моделью + арифметика кодом ----
+const EXTRACT_SYS = `Ты — оператор-расшифровщик чертежей мостов (раздел КЖ). Твоя задача — НЕ оценивать соответствие нормам, а ТОЧНО ПЕРЕПИСАТЬ числовые данные с чертежа в JSON. Арифметику НЕ делай — её выполнит программа.
+Правила:
+- Переписывай только то, что видно или написано. Нечитаемое или отсутствующее = null. Ничего не придумывай, не округляй и не «исправляй».
+- Если дан ТЕКСТОВЫЙ СЛОЙ (текст@X,Y — координаты в % фрагмента от левого верхнего угла; ↻ — повёрнутый текст, обычно размеры вдоль вертикальных линий), он точнее твоего чтения картинки: сверяйся с ним, при расхождении бери значение из текстового слоя.
+- Верни ТОЛЬКО один JSON-объект по схеме, без пояснений и без markdown.`;
+
+const EXTRACT_SCHEMA = `{
+ "rebar":[{"pos":"1","dia":16,"len_mm":2350,"n":24,"mass_one_kg":null,"mass_total_kg":null}],
+ "spec":[{"pos":"3","name":"Бетон B25","unit":"м³","qty":12.5}],
+ "chains":[{"where":"разрез 1-1","parts_mm":[300,1200,300],"total_mm":1800}],
+ "concrete":[{"element":"плита","L_m":10.0,"W_m":2.0,"H_m":0.2,"n":4,"vol_stated_m3":null}],
+ "totals":{"rebar_mass_kg":null,"concrete_m3":null}
+}`;
+
+const EXTRACT_RULES = `ПОЯСНЕНИЯ К ПОЛЯМ (все списки могут быть пустыми):
+- rebar: строки ведомости деталей / выноски арматуры: pos — номер позиции, dia — диаметр в мм (число), len_mm — длина одного стержня в мм, n — количество штук, mass_one_kg — масса 1 шт., mass_total_kg — масса всех (если указаны в таблице).
+- spec: строки спецификаций и ведомостей материалов (бетон, арматура, гидроизоляция и т.д.): pos, name, unit (кг, т, м³, м², пог.м, шт), qty — как написано в таблице.
+- chains: размерные цепочки: parts_mm — составляющие по порядку, total_mm — итоговый размер, если он проставлен на той же линии.
+- concrete: габариты бетонных элементов, ТОЛЬКО если проставлены полностью: L_m, W_m, H_m (метры), n — количество одинаковых элементов, vol_stated_m3 — объём, если указан.
+- totals: итоговые «Всего/Итого» по массе арматуры (кг) и объёму бетона (м³), если есть.`;
+
+const STEEL_DENSITY = 7850;
+const barMassPerMeter = d => Math.PI * Math.pow(d / 1000, 2) / 4 * STEEL_DENSITY;
+const fmt = (n, dg) => String(Number(Number(n).toFixed(dg === undefined ? 2 : dg)));
+const num = v => {
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v === 'number') return isFinite(v) ? v : null;
+  const n = parseFloat(String(v).replace(/\s/g, '').replace(',', '.'));
+  return isFinite(n) ? n : null;
+};
+
+function parseJsonObject(raw) {
+  if (!raw) return null;
+  const m = raw.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/i) || raw.match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  const src = m[1] || m[0];
+  try { return JSON.parse(src); } catch (e) {}
+  try { return JSON.parse(src.replace(/,\s*([}\]])/g, '$1')); } catch (e) { return null; }
+}
+
+function newCalcStore() { return { rebar: [], spec: [], chains: [], concrete: [], totals: [] }; }
+
+function calcIssue(meta, severity, title, description, fix) {
+  return {
+    severity, docShort: meta.docShort, docName: meta.docName, sheet: meta.sheet,
+    title, sheetType: meta.sheetType, computed: true,
+    description: description + ' Числа считаны с чертежа моделью, арифметику выполнила программа — сверьте считанные значения с чертежом.',
+    normRef: 'Расчётная проверка (арифметика)',
+    fix: fix || 'Сверить значения с чертежом и устранить расхождение.'
+  };
+}
+
+function mergeExtract(page, obj) {
+  ['rebar', 'spec', 'chains', 'concrete'].forEach(k => {
+    if (!Array.isArray(obj[k])) return;
+    obj[k].forEach(row => {
+      if (!row || typeof row !== 'object') return;
+      const key = k + JSON.stringify(row);
+      if (page._seen.has(key)) return;
+      page._seen.add(key);
+      page[k].push(row);
+    });
+  });
+  if (obj.totals && typeof obj.totals === 'object') {
+    ['rebar_mass_kg', 'concrete_m3'].forEach(k => {
+      const v = num(obj.totals[k]);
+      if (v !== null && page.totals[k] === undefined) page.totals[k] = v;
+    });
+  }
+}
+
+function checkRebarRow(r, meta, out) {
+  const d = num(r.dia), L = num(r.len_mm), n = num(r.n), m1 = num(r.mass_one_kg), mt = num(r.mass_total_kg);
+  if (!d || !L || d < 4 || d > 60) return;
+  const calc1 = barMassPerMeter(d) * L / 1000;
+  const pos = (r.pos === undefined || r.pos === null) ? '?' : r.pos;
+  if (m1 && Math.abs(m1 - calc1) > Math.max(0.05 * calc1, 0.06)) {
+    const pct = Math.round(Math.abs(m1 - calc1) / calc1 * 100);
+    out.push(calcIssue(meta, 'warning', 'Поз. ' + pos + ': масса 1 шт. не соответствует диаметру и длине',
+      'Ø' + fmt(d, 1) + ' мм, l = ' + fmt(L, 0) + ' мм → расчётная масса 1 шт. ' + fmt(calc1, 3) + ' кг (7850 кг/м³ · π·d²/4 · l); в ведомости указано ' + fmt(m1, 3) + ' кг, расхождение ' + pct + '%.',
+      'Проверить длину, диаметр и массу позиции ' + pos + ' в ведомости.'));
+  }
+  const base1 = m1 || calc1;
+  if (mt && n && Math.abs(mt - n * base1) > Math.max(0.05 * n * base1, 0.5)) {
+    out.push(calcIssue(meta, 'warning', 'Поз. ' + pos + ': общая масса не равна n × масса 1 шт.',
+      'n = ' + fmt(n, 0) + ' шт. × ' + fmt(base1, 3) + ' кг = ' + fmt(n * base1, 2) + ' кг, в ведомости общая масса ' + fmt(mt, 2) + ' кг.',
+      'Проверить количество и общую массу позиции ' + pos + '.'));
+  }
+}
+
+function pageChecks(p, meta, out) {
+  p.rebar.forEach(r => checkRebarRow(r, meta, out));
+  p.chains.forEach(c => {
+    const parts = (Array.isArray(c.parts_mm) ? c.parts_mm : []).map(num).filter(v => v !== null);
+    const total = num(c.total_mm);
+    if (parts.length < 2 || !total) return;
+    const sum = parts.reduce((a, b) => a + b, 0);
+    if (Math.abs(sum - total) >= 2) {
+      out.push(calcIssue(meta, 'warning', 'Размерная цепочка не сходится' + (c.where ? ' (' + c.where + ')' : ''),
+        'Сумма составляющих ' + parts.join(' + ') + ' = ' + fmt(sum, 0) + ' мм, итоговый размер указан ' + fmt(total, 0) + ' мм, разница ' + fmt(sum - total, 0) + ' мм.',
+        'Проверить проставленные размеры в цепочке.'));
+    }
+  });
+  p.concrete.forEach(e => {
+    const toM = v => { const x = num(v); return x === null ? null : (x > 500 ? x / 1000 : x); };
+    const L = toM(e.L_m), W = toM(e.W_m), H = toM(e.H_m), n = num(e.n) || 1, vs = num(e.vol_stated_m3);
+    if (!L || !W || !H || !vs) return;
+    const calc = L * W * H * n;
+    if (Math.abs(calc - vs) / vs > 0.03) {
+      out.push(calcIssue(meta, 'info', 'Объём бетона не сходится с габаритами' + (e.element ? ' (' + e.element + ')' : ''),
+        fmt(L, 3) + ' × ' + fmt(W, 3) + ' × ' + fmt(H, 3) + ' м × ' + fmt(n, 0) + ' шт. = ' + fmt(calc, 2) + ' м³, указано ' + fmt(vs, 2) + ' м³ (без учёта вычетов отверстий и скосов).',
+        'Сверить объём с габаритами; учесть вычеты, если они есть.'));
+    }
+  });
+}
+
+// Межлистовые проверки — после обработки всех листов
+function runCrossChecks(store, out) {
+  const docs = [...new Set([].concat(store.rebar, store.spec, store.concrete, store.totals).map(r => r._m.docName))];
+  const isRebarSpec = s => /арматур|ø|⌀/i.test(s.name || '');
+  const massOf = r => {
+    const mt = num(r.mass_total_kg), m1 = num(r.mass_one_kg), n = num(r.n);
+    if (mt) return mt;
+    if (m1 && n) return m1 * n;
+    return null;
+  };
+  docs.forEach(docName => {
+    const meta = { docName, docShort: docName.replace(/\.[^.]+$/, ''), sheet: '—', sheetType: 'spec' };
+    const rebar = store.rebar.filter(r => r._m.docName === docName);
+    const spec = store.spec.filter(r => r._m.docName === docName);
+    const conc = store.concrete.filter(r => r._m.docName === docName);
+    const tot = store.totals.filter(r => r._m.docName === docName);
+
+    // 1) одна позиция — разные диаметры на разных листах
+    const diaByPos = {};
+    rebar.forEach(r => {
+      const d = num(r.dia); if (!d || r.pos === undefined || r.pos === null) return;
+      (diaByPos[r.pos] = diaByPos[r.pos] || new Map()).set(d, r._m.sheet);
+    });
+    Object.keys(diaByPos).forEach(pos => {
+      if (diaByPos[pos].size > 1) {
+        const desc = [...diaByPos[pos]].map(([d, sh]) => 'Ø' + fmt(d, 1) + ' (' + sh + ')').join(', ');
+        out.push(calcIssue(meta, 'warning', 'Поз. ' + pos + ': разные диаметры на разных листах', 'Для позиции ' + pos + ' считано: ' + desc + '.', 'Привести позицию к единому диаметру или присвоить разные номера.'));
+      }
+    });
+
+    // 2) масса по позиции: спецификация vs ведомость/чертёж армирования
+    spec.filter(s => isRebarSpec(s) && s.pos !== undefined && s.pos !== null).forEach(s => {
+      let q = num(s.qty); if (!q) return;
+      const u = String(s.unit || '').toLowerCase();
+      if (u === 'т') q *= 1000; else if (u !== 'кг') return;
+      const match = rebar.find(r => String(r.pos) === String(s.pos) && r._m.sheet !== s._m.sheet && massOf(r));
+      if (!match) return;
+      const m = massOf(match);
+      if (Math.abs(m - q) > Math.max(0.05 * q, 1)) {
+        out.push(calcIssue(meta, 'warning', 'Поз. ' + s.pos + ': масса в спецификации и на листе армирования различается',
+          'Спецификация (' + s._m.sheet + '): ' + fmt(q, 2) + ' кг; лист армирования (' + match._m.sheet + '): ' + fmt(m, 2) + ' кг.',
+          'Согласовать массы между спецификацией и листом армирования.'));
+      }
+    });
+
+    // 3) «Итого» по арматуре vs сумма строк
+    const stated = tot.map(t => num(t.rebar_mass_kg)).find(v => v);
+    if (stated) {
+      const seen = new Map();
+      rebar.concat(spec.filter(isRebarSpec).map(s => ({ pos: s.pos, mass_total_kg: (String(s.unit).toLowerCase() === 'т' ? num(s.qty) * 1000 : (String(s.unit).toLowerCase() === 'кг' ? num(s.qty) : null)), _m: s._m }))).forEach(r => {
+        const m = massOf(r); if (m && r.pos !== undefined && !seen.has(String(r.pos))) seen.set(String(r.pos), m);
+      });
+      if (seen.size >= 3) {
+        const sum = [...seen.values()].reduce((a, b) => a + b, 0);
+        if (Math.abs(sum - stated) / stated > 0.02) {
+          out.push(calcIssue(meta, 'warning', 'Итоговая масса арматуры не равна сумме позиций',
+            'Сумма масс по ' + seen.size + ' считанным позициям = ' + fmt(sum, 1) + ' кг, в итоге указано ' + fmt(stated, 1) + ' кг (разница ' + fmt(sum - stated, 1) + ' кг). Если часть строк таблицы не считана, расхождение может быть ложным.',
+            'Пересчитать итог по ведомости арматуры.'));
+        }
+      }
+    }
+
+    // 4) объём бетона: габариты vs спецификация
+    const volCalc = conc.reduce((a, e) => {
+      const toM = v => { const x = num(v); return x === null ? null : (x > 500 ? x / 1000 : x); };
+      const L = toM(e.L_m), W = toM(e.W_m), H = toM(e.H_m), n = num(e.n) || 1;
+      return (L && W && H) ? a + L * W * H * n : a;
+    }, 0);
+    const concSpec = spec.find(s => /бетон/i.test(s.name || '') && /м[³3]/i.test(s.unit || '') && num(s.qty));
+    if (volCalc > 0 && concSpec) {
+      const q = num(concSpec.qty);
+      if (Math.abs(volCalc - q) / q > 0.10) {
+        out.push(calcIssue(meta, 'info', 'Объём бетона по габаритам не совпадает со спецификацией',
+          'Сумма по считанным элементам ' + fmt(volCalc, 1) + ' м³ (без вычетов), в спецификации (' + concSpec._m.sheet + ') ' + fmt(q, 1) + ' м³. Могли быть считаны не все элементы.',
+          'Сверить объёмы бетона с габаритами элементов.'));
+      }
+    }
+
+    // 5) покрытие позиций: чертежи армирования ↔ спецификация
+    const drawPos = new Set(rebar.filter(r => r._m.sheetType === 'armirovanie' && r.pos !== undefined && r.pos !== null).map(r => String(r.pos)));
+    const specPos = new Set(rebar.concat(spec.filter(isRebarSpec)).filter(r => r._m.sheetType === 'spec' && r.pos !== undefined && r.pos !== null).map(r => String(r.pos)));
+    if (drawPos.size && specPos.size) {
+      const onlySpec = [...specPos].filter(p => !drawPos.has(p)).slice(0, 20);
+      const onlyDraw = [...drawPos].filter(p => !specPos.has(p)).slice(0, 20);
+      if (onlySpec.length) out.push(calcIssue(meta, 'info', 'Позиции спецификации не найдены на листах армирования', 'Позиции: ' + onlySpec.join(', ') + '. Могли быть не считаны при нарезке.', 'Проверить маркировку позиций на чертежах вручную.'));
+      if (onlyDraw.length) out.push(calcIssue(meta, 'info', 'Позиции с чертежей армирования не найдены в спецификации', 'Позиции: ' + onlyDraw.join(', ') + '. Могли быть не считаны.', 'Проверить, внесены ли эти позиции в спецификацию.'));
+    }
+  });
+}
+
+async function extractAndCheck(ctx) {
+  const { doc, pageObj, pageNum, sheetType, visionOn, tileMode, calcStore, allIssues, projectContext, header } = ctx;
+  if (['armirovanie', 'opalubka', 'spec'].indexOf(sheetType) < 0) return;
+  const meta = { docName: doc.name, docShort: doc.name.replace(/\.[^.]+$/, ''), sheet: 'л.' + pageNum, sheetType };
+  const typeLabel = { armirovanie: 'армирование', opalubka: 'опалубочный (геометрия)', spec: 'спецификация/ведомость' }[sheetType];
+
+  // Формируем задания: либо фрагменты с картинкой, либо весь лист, либо только текст
+  const jobs = [];
+  if (visionOn && doc.pdf) {
+    if (tileMode && tileMode !== 'none') {
+      const [cols, rows] = tileMode.split('x').map(Number);
+      setStatusMsg('✂ Лист ' + pageNum + ': нарезаю на ' + cols + '×' + rows + '...');
+      try {
+        const tiles = await renderTiles(doc.pdf, pageNum, cols, rows);
+        tiles.forEach(t => jobs.push({ img: t.img, label: 'фрагмент ' + t.label + ' (сетка ' + cols + '×' + rows + ')', text: itemsToPrompt(pageObj.items, t.rect, 5500) }));
+      } catch (e) { console.warn('tiles failed', e); }
+    }
+    if (!jobs.length) {
+      try {
+        const img = ctx.pageImg || await renderPageToBase64(doc.pdf, pageNum);
+        jobs.push({ img, label: 'лист целиком', text: itemsToPrompt(pageObj.items, null, 6000) });
+      } catch (e) { console.warn('render failed', e); }
+    }
+  }
+  if (!jobs.length) {
+    const lim = getProvider() === 'groq' ? 3500 : 7000;
+    jobs.push({ img: undefined, label: 'текст листа', text: (pageObj.text || '').substring(0, lim), plain: true });
+  }
+
+  const page = { rebar: [], spec: [], chains: [], concrete: [], totals: {}, _seen: new Set() };
+  let failed = 0;
+  for (let j = 0; j < jobs.length; j++) {
+    const job = jobs[j];
+    setStatusMsg('🧮 Лист ' + pageNum + ': извлечение данных — ' + job.label + ' (' + (j + 1) + '/' + jobs.length + ')');
+    const msg = header + '\nТИП ЛИСТА: ' + typeLabel + '\nФРАГМЕНТ: ' + job.label +
+      (jobs.length > 1 ? ' (фрагменты перекрываются ~6 %, повтор строк на границе — нормально)' : '') +
+      '\n\n' + (job.plain ? 'ТЕКСТ ЛИСТА:' : 'ТЕКСТОВЫЙ СЛОЙ (текст@X,Y в % фрагмента от левого верхнего угла; ↻ — повёрнутый):') +
+      '\n' + (job.text || '(пусто)') + '\n\nСХЕМА:\n' + EXTRACT_SCHEMA + '\n\n' + EXTRACT_RULES;
+    try {
+      const raw = await callGemini(EXTRACT_SYS, msg, job.img);
+      const obj = parseJsonObject(raw);
+      if (obj) mergeExtract(page, obj); else failed++;
+    } catch (e) { failed++; console.warn('extract failed', e); }
+    await sleep(getProvider() === 'groq' ? 8000 : 1000);
+  }
+
+  ['rebar', 'spec', 'chains', 'concrete'].forEach(k => page[k].forEach(r => calcStore[k].push(Object.assign({}, r, { _m: meta }))));
+  if (page.totals.rebar_mass_kg !== undefined || page.totals.concrete_m3 !== undefined) calcStore.totals.push(Object.assign({}, page.totals, { _m: meta }));
+
+  // Контекст для промптов следующих листов (кросс-листовые проверки моделью)
+  page.spec.forEach(s => projectContext.spec.push({ pos: s.pos, name: s.name, unit: s.unit, qty: s.qty }));
+  if (page.concrete.length) {
+    projectContext.opalubkaData.push({ sheet: meta.sheet, rawDims: [], elements: page.concrete.map(e => ({ name: e.element, L: e.L_m, W: e.W_m, H: e.H_m, count: e.n })) });
+  }
+
+  pageChecks(page, meta, allIssues);
+  if (failed > 0) {
+    allIssues.push(calcIssue(meta, 'info', 'Расчётная проверка листа выполнена не полностью',
+      'Не удалось разобрать ответ модели для ' + failed + ' из ' + jobs.length + ' фрагментов.', 'Повторить проверку этого листа или сверить данные вручную.'));
+  }
+}
+// ===== РАСЧЁТНАЯ ПРОВЕРКА (END) =====
 
 // ===== УНИВЕРСАЛЬНЫЙ ВЫЗОВ AI =====
 async function callAI(systemPrompt, userMsg, imageBase64) {
@@ -1069,7 +1458,7 @@ async function runExpertise() {
   const SYS_PROMPT = `Ты — главный государственный эксперт ГП «Главгосстройэкспертиза» Республики Беларусь, специализация: мостовые сооружения и транспортные объекты, стаж 30 лет. Проводишь нормоконтроль проектной документации.
 
 КРИТИЧЕСКОЕ ПРАВИЛО НОРМАТИВНЫХ ССЫЛОК:
-Ты ОБЯЗАН ссылаться ТОЛЬКО на нормативы из списка ниже. ЗАПРЕЩЕНО выдумывать несуществующие документы. Если не знаешь точный пункт — укажи документ без пункта: «СНиП 2.05.03-84*». Лучше неполная ссылка чем выдуманная.
+Ты ОБЯЗАН ссылаться ТОЛЬКО на нормативы из списка ниже. ЗАПРЕЩЕНО выдумывать несуществующие документы. Если не знаешь точный пункт — укажи документ без пункта: «СН 3.03.01-2019». Лучше неполная ссылка чем выдуманная.
 
 ДЕЙСТВУЮЩИЕ НОРМАТИВЫ РБ:
 ${VALID_NORMS}
@@ -1155,7 +1544,7 @@ ${VALID_NORMS}
 Делай замечание об «отсутствии» ТОЛЬКО когда в тексте листа есть косвенные свидетельства проблемы (например: упомянута конструкция, но ни одного размера нет), или когда элемент ОБЯЗАН быть текстовым (марки материалов в примечаниях, класс бетона в общих данных).
 
 ФОРМАТ ОТВЕТА — строго JSON-массив, ничего кроме него:
-[{"severity":"critical|warning|info","sheet":"л.N","remark":"конкретное замечание","normRef":"п.X.X СНиП 2.05.03-84*","details":"что именно нарушено и что требует норма","fix":"конкретное действие для исправления"}]
+[{"severity":"critical|warning|info","sheet":"л.N","remark":"конкретное замечание","normRef":"СН 3.03.01-2019 (пункт — только если уверен)","details":"что именно нарушено и что требует норма","fix":"конкретное действие для исправления"}]
 Пустой массив [] если нарушений нет.`;
 
   // ---- Контекст проекта: накапливается между листами ----
@@ -1237,7 +1626,7 @@ ${projectContext.spec.length > 0 ? '9. СВЕРЬ с накопленной сп
    - Антикоррозионное покрытие металла: суммарная площадь по сечениям
 5. КОЛИЧЕСТВО ЭЛЕМЕНТОВ: кол-во балок/плит/опор, указанное в надписях/«выносках», должно совпадать с числом изображённых элементов на чертеже
 6. ОТМЕТКИ: в метрах с тремя знаками (пример: 123.456), «абс.отм.» / «отн.отм.» — наличие обеих
-7. УКЛОНЫ: водоотвод ≥20‰ (п.4.95 СНиП 2.05.03-84*), строительный подъём ≥L/700 (п.1.74)
+7. УКЛОНЫ И СТРОИТЕЛЬНЫЙ ПОДЪЁМ: указаны ли водоотводные уклоны и строительный подъём (требования — СН 3.03.01-2019; номер пункта указывай только если уверен)
 8. ДЕФОРМАЦИОННЫЕ ШВЫ: тип, зазор δ=10+0,7×L мм; указан ли на схеме
 Верни JSON-массив замечаний.`;
     }
@@ -1254,7 +1643,7 @@ ${projectContext.spec.length > 0 ? '9. СВЕРЬ с накопленной сп
    - Гидроизоляция, обмазка → м²
    - Перила, бортовые камни → пог.м
    - Опорные части, швы → шт
-3. МАРКИ МАТЕРИАЛОВ (ТКП 45-3.04-279-2013):
+3. МАРКИ МАТЕРИАЛОВ (СН 3.03.01-2019, СП 5.03.01-2020):
    - Бетон: B25/F200/W6 (пролётные строения), B20/F150/W4 (опоры) — все три характеристики (СН 3.03.01-2019)
    - Арматура: S500 / S400 по СТБ 1704-2012; указана свариваемость
    - Сталь: 09Г2С / 10ХСНД по ГОСТ 19281-2014
@@ -1274,7 +1663,7 @@ ${projectContext.spec.length > 0 ? '9. СВЕРЬ с накопленной сп
 ТИП ЛИСТА: ПОЯСНИТЕЛЬНАЯ ЗАПИСКА${content}
 
 ЗАДАНИЕ — НОРМОКОНТРОЛЬ ПОЯСНИТЕЛЬНОЙ ЗАПИСКИ:
-1. НАГРУЗКИ: LM1 (равном.+сосред.), LM2 (одиночная ось 400кН) по ТКП EN 1991-2-2010; временная ≥14т/ось
+1. НАГРУЗКИ: А14, НК-112, СК по СН 3.03.01-2019; временная ≥14т/ось (LM1/LM2 не применять)
 2. КОЭФФИЦИЕНТЫ НАДЁЖНОСТИ: γf для каждого вида нагрузки; γn класс ответственности КС-2/КС-3 (ГОСТ 27751-2014)
 3. РАСЧЁТНЫЕ УСИЛИЯ: M (кН·м), Q (кН), N (кН) — единицы, обоснование
 4. КЛАСС ОТВЕТСТВЕННОСТИ: указан и обоснован
@@ -1289,8 +1678,8 @@ ${projectContext.spec.length > 0 ? '9. СВЕРЬ с накопленной сп
 ЗАДАНИЕ: Полный нормоконтроль листа ${pageNums}. Проверь:
 1) Оформление основной надписи (ГОСТ 2.104-2006) — все 33 графы
 2) Масштабы (ГОСТ 2.302-68), размерные цепочки, отметки
-3) Материалы — классы бетона, марки стали/арматуры (ТКП 45-3.04-279-2013)
-4) Конструктивные решения (СНиП 2.05.03-84*)
+3) Материалы — классы бетона, марки стали/арматуры (СН 3.03.01-2019, СП 5.03.01-2020)
+4) Конструктивные решения (СН 3.03.01-2019, СП 5.03.01-2020)
 5) Спецификации — позиции, единицы, объёмы
 Используй ТОЛЬКО нормативы из твоего списка. Верни JSON-массив замечаний.`;
   }
@@ -1301,6 +1690,10 @@ ${projectContext.spec.length > 0 ? '9. СВЕРЬ с накопленной сп
     // Сохраняем данные в projectContext — извлекаем из замечаний числа/размеры
     // (Дополнительный контекст хранится в сыром тексте страниц, доступном через chunkText)
   }
+
+  const calcOn = !!document.getElementById('calcMode')?.checked;
+  const tileMode = document.getElementById('tileMode')?.value || 'none';
+  const calcStore = newCalcStore();
 
   // ---- Обрабатываем каждый документ чанками по 1 странице ----
   for (let di = 0; di < readyProj.length; di++) {
@@ -1331,12 +1724,25 @@ ${projectContext.spec.length > 0 ? '9. СВЕРЬ с накопленной сп
       const sheetTypeLabel = {armirovanie:'🔩 армирование', opalubka:'📐 опалубка', spec:'📋 спецификация', pz:'📄 ПЗ', general:'📃 общий'}[sheetType] || '';
       setStatusMsg(`${doc.name} — лист ${pageNums}/${pages.length} [${sheetTypeLabel}]`);
 
-      const userMsg = buildUserMsg(sheetType, chunkText, pageNums, doc, pages);
+      let userMsg = buildUserMsg(sheetType, chunkText, pageNums, doc, pages);
+
+      // Vision: отрисовываем лист и прикладываем картинку
+      const visionOn = document.getElementById('visionMode')?.checked && getProvider() !== 'groq';
+      let pageImg;
+      if (visionOn && doc.pdf) {
+        try {
+          setStatusMsg(`🖼 Рендерю лист ${pageNums}...`);
+          pageImg = await renderPageToBase64(doc.pdf, chunk[0].page);
+          userMsg = `К сообщению приложено ИЗОБРАЖЕНИЕ листа. Главный источник — изображение, извлечённый текст ниже вспомогательный. Основную надпись, размерные линии и армирование смотри на изображении. Если значение на картинке нечитаемо — не делай замечание, а напиши в remark «не читается на изображении, проверить вручную» с severity info. Не придумывай размеры, которых не видишь.\n\n` + userMsg;
+        } catch (re) {
+          console.warn('Vision render failed', re);
+        }
+      }
 
     try {
-      const raw = await callGemini(SYS_PROMPT, userMsg);
-      // Пауза после каждого ответа — восстанавливаем TPM лимит
-      await sleep(8000);
+      const raw = await callGemini(SYS_PROMPT, userMsg, pageImg);
+      // Пауза после каждого ответа — восстанавливаем TPM лимит (нужна только для Groq)
+      await sleep(getProvider() === 'groq' ? 8000 : 1500);
 
       // Парсим JSON из ответа — ищем массив [...] жадно
       let parsed = null;
@@ -1363,7 +1769,7 @@ ${projectContext.spec.length > 0 ? '9. СВЕРЬ с накопленной сп
         const dimNums = chunkText.match(/\b(\d{3,5})\s*(?:мм|ММ)?\b/g);
         projectContext.opalubkaData.push({ sheet: `л.${pageNums}`, rawDims: dimNums ? dimNums.slice(0,20) : [], elements: [] });
       }
-      if (sheetType === 'spec' || sheetType === 'armirovanie') {
+      if (!calcOn && (sheetType === 'spec' || sheetType === 'armirovanie')) {
         // Извлекаем позиции из текста спецификации: «123   Арматура Ø12   кг   456»
         const posLines = chunkText.match(/(?:^|\n)\s*(\d+)\s+([^\n]{3,40})\s+(кг|т|м³|м2|м²|шт|пог\.м)\s+(\d[\d.,]*)/gm);
         if (posLines) posLines.slice(0, 20).forEach(l => {
@@ -1408,8 +1814,21 @@ ${projectContext.spec.length > 0 ? '9. СВЕРЬ с накопленной сп
       // При ошибке rate limit делаем паузу перед следующим листом
       if (e.message.includes('Groq')) await sleep(15000);
     }
+    if (calcOn) {
+      try {
+        await extractAndCheck({
+          doc, pageObj: chunk[0], pageNum: chunk[0].page, sheetType, visionOn, tileMode, pageImg,
+          calcStore, allIssues, projectContext,
+          header: `ОБЪЕКТ: ${objName} | ШИФР: ${projNum}\nДОКУМЕНТ: ${doc.name} | ЛИСТ: ${chunk[0].page}`
+        });
+      } catch (ex) { console.warn('extractAndCheck', ex); }
+    }
     } // конец for (ci)
   } // конец for (di)
+
+  if (calcOn) {
+    try { runCrossChecks(calcStore, allIssues); } catch (ex) { console.warn('runCrossChecks', ex); }
+  }
 
   // Cross-section check if multiple docs
   if (readyProj.length > 1 && selectedChecks.includes('crosscheck')) {
@@ -1508,7 +1927,7 @@ function renderIssueItem(iss, i) {
   const refLine  = iss.normRef
     ? `<span style="color:var(--gold);font-size:12px;font-weight:600">${escHtml(iss.normRef)}</span>`
     : `<span style="color:var(--red);font-size:11px">⚠ нормативная ссылка не указана</span>`;
-  const sheetTypeBadge = {armirovanie:'🔩 арм.', opalubka:'📐 опал.', spec:'📋 спец.', pz:'📄 ПЗ'}[iss.sheetType] || '';
+  const sheetTypeBadge = iss.computed ? '🧮 расчёт' : ({armirovanie:'🔩 арм.', opalubka:'📐 опал.', spec:'📋 спец.', pz:'📄 ПЗ'}[iss.sheetType] || '');
 
   return `
     <div class="issue-item" data-sev="${sev}" style="border-left:4px solid ${color};margin-bottom:6px">
